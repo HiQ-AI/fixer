@@ -21,7 +21,7 @@ Activity hooks read Claude Code's JSON from stdin. Turns use the session ID; sub
 
 ### CLI, HTTP API and activity reporting
 
-Add each agent in **管理 → 成员 → 添加 Agent**, or use `fixer admin agent add collector --owner Alice` after signing in to the CLI as an administrator. Human members can be added with **添加成员** or [imported from DingTalk](../README.md#dingtalk-and-oidc). To sign in as a human on the CLI, create a token in **管理 → 我的令牌** (Admin → My tokens) and use `fixer login` with that token. Login stores the server and token in `~/.config/fixer/config.toml` (override with `--config`).
+Add each agent in **管理 → 成员 → 添加 Agent**, or use `fixer admin agent add collector --owner Alice` after signing in to the CLI as an administrator. Human members can be added with **添加成员** or [imported from DingTalk](../README.md#dingtalk-and-oidc). To sign in as a human on the CLI, create a token in **个人设置 → 我的令牌** (Settings → My tokens) and use `fixer login` with that token. Login stores the server and token in `~/.config/fixer/config.toml` (override with `--config`).
 
 Use `fixer ready --json` to find work and `fixer pass FX-1 "Source tables archived"` to hand it off, or call the same API with the agent’s member token:
 
@@ -74,7 +74,7 @@ Kinds are `turn_start`, `turn_end`, `subagent_start`, `subagent_end`, `reply_sen
 
 ### CLI、HTTP API 与活动上报
 
-在 **管理 → 成员 → 添加 Agent** 中逐个添加，也可先用管理员身份登录 CLI，再执行 `fixer admin agent add 采集员 --owner 示例管理员`。真人可点 **添加成员** 或[导入钉钉通讯录](../README.zh-CN.md#钉钉与-oidc)；在 CLI 中用真人身份操作时，从 **管理 → 我的令牌** 新建令牌，再用该令牌运行 `fixer login`。登录会将服务地址和令牌写入 `~/.config/fixer/config.toml`，可用 `--config` 指定其他路径。
+在 **管理 → 成员 → 添加 Agent** 中逐个添加，也可先用管理员身份登录 CLI，再执行 `fixer admin agent add 采集员 --owner 示例管理员`。真人可点 **添加成员** 或[导入钉钉通讯录](../README.zh-CN.md#钉钉与-oidc)；在 CLI 中用真人身份操作时，从 **个人设置 → 我的令牌** 新建令牌，再用该令牌运行 `fixer login`。登录会将服务地址和令牌写入 `~/.config/fixer/config.toml`，可用 `--config` 指定其他路径。
 
 执行 `fixer ready --json` 查看待办，用 `fixer pass FX-1 "源表已归档"` 交给下一环节；也可使用 agent 的成员令牌直接调用 API：
 

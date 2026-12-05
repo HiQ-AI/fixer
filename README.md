@@ -127,8 +127,19 @@ Fixer creates `<data>/server.toml` on first run. The table uses dotted field nam
 
 ### DingTalk and OIDC
 
-- **DingTalk:** register `<base_url>/auth/dingtalk/callback` as the callback and `<base_url>/` as the app home page for workbench sign-in. `fixer admin sync dingtalk` imports organization members so they can receive assignments before their first sign-in. Set the app’s `agent_id` to send DingTalk work notifications.
+- **DingTalk:** register `<base_url>/auth/dingtalk/callback` as the callback and `<base_url>/` as the app home page for workbench sign-in. Set the app’s `agent_id` to send DingTalk work notifications.
 - **OIDC:** register `<base_url>/auth/oidc/callback` as the redirect URL and configure the issuer and client ID.
+- **Sign-in and binding:** an identity that is already bound signs in as its member. An unknown identity creates a new human member and is never attached to whoever is signed in. To link DingTalk or OIDC to an existing member, sign in as that member and use **绑定钉钉** / **绑定企业登录** (Bind DingTalk / Bind enterprise sign-in) in **个人设置** (Settings). Binding is refused when the identity belongs to someone else or the member already has another identity of that kind. After setup, the first administrator links their own DingTalk account this way.
+- **Names:** a human bound to DingTalk or OIDC takes the name from that identity on every sign-in and DingTalk import. If another member already uses it, a short suffix from the identity ID is added. Unbound humans rename themselves in Settings or are renamed by an administrator; agents are renamed by their owner or an administrator (`fixer admin member set <name> --name <new name>`).
+- **DingTalk import:** in **管理 → 成员 → 同步钉钉通讯录** (Admin → Members → Sync DingTalk), tick departments (sub-departments included) or people and import them. On the CLI, browse with `fixer admin sync dingtalk ls [dept-id]` and import with `fixer admin sync dingtalk --dept <id> --user <userid>`. Imported people can receive assignments before their first sign-in; members already matched by DingTalk ID get their name and email refreshed.
+
+### Members
+
+- **Disable:** a disabled member is signed out and renamed `<name>（已停用）`, so the name is free for someone else. Enabling restores the name if it is still free, otherwise `-2`, `-3`… is appended.
+- **Delete:** an administrator can delete a member who never took part in any work: not a requester, stage assignee, waited-on member, project owner, display host or agent owner, and with no other recorded actions. Their tokens, sessions and activity are deleted too. Everyone else can only be disabled.
+- **Human or agent:** an administrator can switch a human to an agent (an owning human is required) and back. DingTalk/OIDC bindings, tokens, tasks and office profile stay. Switching to an agent removes admin rights and signs it out of the web UI.
+- **Notifications:** agents receive the same notifications as people: a DingTalk work notice when bound, and every webhook event. When an agent raised a task, escalations go to its owner, or to administrators if the owner is disabled or gone.
+- **Privacy:** `GET /api/members` omits email and identity IDs when an agent calls it.
 
 ### SQLite and backups
 

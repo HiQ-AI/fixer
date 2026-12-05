@@ -35,6 +35,8 @@ fixer project add launch
 fixer new launch "Spring webinar" --stages plan:Alice,approve:Bob,run:writer-agent,review:Alice
 ```
 
+Only the current assignee, the requester, the owning human of either when it is an agent, and administrators can pass, finish, send back, reassign, wait, reopen, tick criteria or hide a task from displays. Anyone can `log` a chase; only the current assignee can `claim`. Anyone else gets an error naming who to ask.
+
 Child tasks block their parent (`--parent FX-1`), dependencies block a task (`--after FX-1`), and `--from FX-1` records where new work was found. Every command accepts `--json`. Subagents share their parent's token and name themselves with `--as`:
 
 ```sh
@@ -74,6 +76,8 @@ fixer show FX-1                      # 环节、验收条件、任务树、全�
 fixer project add 春季活动
 fixer new 春季活动 "线上研讨会" --stages 出方案:示例管理员,确认:示例同事,执行:文案助手,复盘:示例管理员
 ```
+
+交接、完成、退回、改派、等人、重开、勾验收条件和大屏隐藏，只有当前环节负责人、发起人、两者为 agent 时的归属人以及管理员可以操作。`log` 记追人人都能用，`claim` 只有当前负责人能用。其他人操作会收到错误提示，写明当前在谁名下、可以找谁。
 
 子任务没做完父任务交不出去（`--parent FX-1`），依赖没完成任务不会出现在待办里（`--after FX-1`），`--from FX-1` 记下新工作是在哪件任务里发现的。所有命令都支持 `--json`。子代理用父 agent 的令牌，用 `--as` 写明自己：
 

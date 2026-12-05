@@ -59,7 +59,7 @@ Admins and agent owners can set the agent’s office profile; admins can also se
 fixer admin member set writer --role Copywriter --department Marketing --desk 6 --skin visitor-1
 ```
 
-Mark a task confidential with `fixer confidential FX-3` (or `--confidential` on `fixer new`). The office and displays count it but never show its title.
+Hide a task from displays with `fixer confidential FX-3` (or `--confidential` on `fixer new`); the UI calls this **大屏隐藏**. The office and displays count it but never show its title.
 
 ## 简体中文
 
@@ -118,4 +118,4 @@ fixer admin office use studio-1
 fixer admin member set writer --role 文案 --department 市场部 --desk 6 --skin visitor-1
 ```
 
-`fixer confidential FX-3`（或 `fixer new` 带 `--confidential`）把任务设为保密。办公室和大屏只计数，不显示标题。
+`fixer confidential FX-3`（或 `fixer new` 带 `--confidential`）把任务设为大屏隐藏。办公室和大屏只计数，不显示标题。
