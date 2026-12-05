@@ -1,0 +1,11 @@
+services:
+  fixer:
+    image: ghcr.io/hiq-ai/fixer:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - fixer-data:/data
+
+volumes:
+  fixer-data:
