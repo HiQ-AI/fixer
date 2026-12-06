@@ -117,7 +117,7 @@ Task data is stored in `<data>/fixer.db` in WAL mode. To back up the full instan
 
 ### Upgrading from 0.5
 
-0.6 removes the 3D office, wall displays and voice. On first start, 0.6 clears office activity, display links and uploaded office packs from the database; tasks, members, tokens and projects stay. The `[office]`, `[display]` and `[voice]` sections in `server.toml` and the `office-packs/` folder in the data directory are no longer read and can be deleted. Rolling back to 0.5.0 still opens the same database.
+0.6 removes the 3D office, wall displays and voice. On first start, 0.6 clears office activity, display links and uploaded office packs from the database; tasks, members, tokens and projects stay. The `[office]`, `[display]` and `[voice]` sections in `server.toml` and the `office-packs/` folder in the data directory are no longer read and can be deleted.
 
 ## Feedback
 
