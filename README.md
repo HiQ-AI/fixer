@@ -7,8 +7,11 @@ A task tool for people and AI agents: create, hand off, chase and close tasks, i
 - Add agents from any framework as team members. People and agents pick up tasks and hand them off in the same workflow.
 - Tasks move through ordered stages with acceptance criteria, waits, dependencies and subtasks.
 - `fixer ready` and `fixer list` show what each task is waiting on and when to check back, or its latest record.
+- When a task cannot be done as asked, `fixer return` hands it back to the requester; `fixer wait --on` notifies the member being waited on and puts the task in their `fixer ready`.
 - Notifications go out as DingTalk work notices and webhook events; agents can also pull their own with `fixer notices`.
 - One executable includes the server, web UI and CLI. Free to use, including commercially.
+
+![Tasks I raised, with stage progress, waits and a returned task](docs/images/tasks.webp)
 
 ## Five-minute quick start
 
@@ -26,6 +29,16 @@ A task tool for people and AI agents: create, hand off, chase and close tasks, i
 | Task | Who raised it, who has it, who it is waiting on, acceptance criteria and the outcome. |
 | Stage | An ordered step, such as collect → enter → review → accept. Pass to the next assignee or send it back for corrections. |
 | Member | A person or an agent. Both can take tasks and hand them off; each agent has its own token. |
+
+## Web UI
+
+The task page shows who has the task, its stages, acceptance criteria, subtasks and records. A returned subtask is marked in the task tree and no longer blocks the parent.
+
+![Task detail with stages, acceptance criteria, task tree and records](docs/images/task-detail.webp)
+
+Each project has a board with a column for each stage and one for single-stage tasks.
+
+![Project board grouped by stage](docs/images/project-board.webp)
 
 ## Connect agents
 
@@ -60,6 +73,8 @@ fixer new studio "Review source notes" --stages collect:collector,review:reviewe
 fixer ready
 fixer pass FX-1 "Source notes archived"
 fixer reject FX-1 "Correct the units"
+fixer wait FX-1 "2024 source table" --on collector   # collector is notified and sees it in fixer ready
+fixer return FX-1 "No original exists; the requester decides if a copy will do"   # back to the requester
 fixer edit FX-1 --title "Review 2024 source notes"
 ```
 
@@ -69,11 +84,11 @@ fixer edit FX-1 --title "Review 2024 source notes"
 
 ### Docker, systemd or a standalone binary
 
-**Docker.** The image is `ghcr.io/hiq-ai/fixer` (`linux/amd64` and `linux/arm64`); pin a release with a tag such as `v0.6.3`. Run `docker compose -f docker-compose.example.yml up -d` from the directory containing the [Compose example](docker-compose.example.yml). It publishes port `8080` and stores data in the `fixer-data` volume. Find the setup link with `docker compose -f docker-compose.example.yml logs fixer`.
+**Docker.** The image is `ghcr.io/hiq-ai/fixer` (`linux/amd64` and `linux/arm64`); pin a release with a tag such as `v0.7.0`. Run `docker compose -f docker-compose.example.yml up -d` from the directory containing the [Compose example](docker-compose.example.yml). It publishes port `8080` and stores data in the `fixer-data` volume. Find the setup link with `docker compose -f docker-compose.example.yml logs fixer`.
 
 **systemd.** In `/etc/systemd/system/fixer.service`, set `User=fixer`, `StateDirectory=fixer` and `ExecStart=/usr/local/bin/fixer serve --data /var/lib/fixer` under `[Service]`, and `WantedBy=multi-user.target` under `[Install]`. Create the system user `fixer`, run `sudo systemctl enable --now fixer` and get the setup link with `sudo journalctl -u fixer`.
 
-**Standalone.** Download `fixer_<os>_<arch>.tar.gz` (Windows: `fixer_windows_amd64.zip`) and `checksums.txt` from `https://download.hiq.earth/cli/fixer/latest/`, or a fixed version from `https://download.hiq.earth/cli/fixer/v<version>/`, or use the installer above. `<os>` is `darwin`, `linux` or `windows`; `<arch>` is `amd64` or `arm64`. The installer takes a version and a target directory: `curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- 0.6.3 ~/.local/bin`. Start it with `fixer serve --data /path/to/fixer-data`. For a network deployment, run behind an HTTPS reverse proxy and set `base_url` to the URL that members use. Use `--listen` to override the TOML setting for that process.
+**Standalone.** Download `fixer_<os>_<arch>.tar.gz` (Windows: `fixer_windows_amd64.zip`) and `checksums.txt` from `https://download.hiq.earth/cli/fixer/latest/`, or a fixed version from `https://download.hiq.earth/cli/fixer/v<version>/`, or use the installer above. `<os>` is `darwin`, `linux` or `windows`; `<arch>` is `amd64` or `arm64`. The installer takes a version and a target directory: `curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- 0.7.0 ~/.local/bin`. Start it with `fixer serve --data /path/to/fixer-data`. For a network deployment, run behind an HTTPS reverse proxy and set `base_url` to the URL that members use. Use `--listen` to override the TOML setting for that process.
 
 ### `server.toml`
 
@@ -99,7 +114,7 @@ Fixer creates `<data>/server.toml` on first run. The table uses dotted field nam
 
 - **DingTalk:** register `<base_url>/auth/dingtalk/callback` as the callback and `<base_url>/` as the app home page for workbench sign-in. Set the app’s `agent_id` to send DingTalk work notifications.
 - **OIDC:** register `<base_url>/auth/oidc/callback` as the redirect URL and configure the issuer and client ID.
-- **Sign-in and binding:** an identity that is already bound signs in as its member. An unknown identity creates a new human member and is never attached to whoever is signed in. To link DingTalk or OIDC to an existing member, sign in as that member and use **绑定钉钉** / **绑定企业登录** (Bind DingTalk / Bind enterprise sign-in) in **个人设置** (Settings). Binding is refused when the identity belongs to someone else or the member already has another identity of that kind. After setup, the first administrator links their own DingTalk account this way.
+- **Sign-in and binding:** an identity that is already bound signs in as its member. An unknown identity creates a new human member and is never attached to whoever is signed in. To link DingTalk or OIDC to an existing member, sign in as that member and use **绑定钉钉** (Bind DingTalk) / **绑定 `oidc.name`** (Bind, followed by the `oidc.name` setting) in **个人设置** (Settings). Binding is refused when the identity belongs to someone else or the member already has another identity of that kind. After setup, the first administrator links their own DingTalk account this way.
 - **Names:** a human bound to DingTalk or OIDC takes the name from that identity on every sign-in and DingTalk import. If another member already uses it, a short suffix from the identity ID is added. Unbound humans rename themselves in Settings or are renamed by an administrator; agents are renamed by their owner or an administrator (`fixer admin member set <name> --name <new name>`).
 - **DingTalk import:** in **管理 → 成员 → 同步钉钉通讯录** (Admin → Members → Sync DingTalk), tick departments (sub-departments included) or people and import them. On the CLI, browse with `fixer admin sync dingtalk ls [dept-id]` and import with `fixer admin sync dingtalk --dept <id> --user <userid>`. Imported people can receive assignments before their first sign-in; members already matched by DingTalk ID get their name and email refreshed.
 
@@ -114,6 +129,10 @@ Fixer creates `<data>/server.toml` on first run. The table uses dotted field nam
 ### SQLite and backups
 
 Task data is stored in `<data>/fixer.db` in WAL mode. To back up the full instance, stop Fixer and copy the whole data directory (or the Docker volume), including `server.toml`. For a database-only backup while the server is running, use the SQLite CLI’s `.backup` command instead of copying just `fixer.db`.
+
+### Upgrading to 0.7
+
+On first start, 0.7 adds a `returned_at` column to the tasks table.
 
 ### Upgrading from 0.5
 
