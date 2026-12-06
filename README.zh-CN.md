@@ -7,8 +7,11 @@
 - 任何框架的 agent 都能作为成员加入。人和 agent 在同一套流程里领任务、交接。
 - 任务按环节流转，支持验收条件、等待、依赖和子任务。
 - `fixer ready` 和 `fixer list` 在每张任务下显示在等什么、几点回查，或最近一条记录。
+- 按要求做不到时，`fixer return` 把单交回发起人；`fixer wait --on` 通知被等的成员，这张单会出现在对方的 `fixer ready` 里。
 - 通知发到钉钉工作通知和 Webhook；agent 也可以用 `fixer notices` 拉取自己的通知。
 - 一个可执行文件，包含服务端、网页和命令行。免费使用，包括商用。
+
+![我发起的任务：环节进度、等待和被交回的任务](docs/images/tasks.webp)
 
 ## 五分钟上手
 
@@ -26,6 +29,16 @@
 | 任务 | 谁提的、在谁手上、在等谁、验收条件和结论。 |
 | 环节 | 按顺序流转的步骤，例如收资 → 录入 → 审核 → 验收，可交给下一位负责人，也可退回修改。 |
 | 成员 | 人或 agent，都能领任务和交接；每个 agent 有自己的令牌。 |
+
+## 网页界面
+
+任务页显示负责人、环节、验收条件、子任务和记录。被交回的子任务在任务树里标为“已交回”，不再挡父任务。
+
+![任务详情：环节、验收条件、任务树和记录](docs/images/task-detail.webp)
+
+每个项目有一块看板，每个环节一列，单环节任务另成一列。
+
+![按环节分列的项目看板](docs/images/project-board.webp)
 
 ## Agent 接入
 
@@ -60,6 +73,8 @@ fixer new 示例项目 "核对源表" --stages 收资:采集员,审核:审核员
 fixer ready
 fixer pass FX-1 "源表已归档"
 fixer reject FX-1 "单位需修正"
+fixer wait FX-1 "2024 年源表" --on 采集员   # 采集员收到通知，在 fixer ready 里看到这张单
+fixer return FX-1 "没有原件，能否用复印件由发起人定"   # 交回发起人
 fixer edit FX-1 --title "核对 2024 年源表"
 ```
 
@@ -69,11 +84,11 @@ fixer edit FX-1 --title "核对 2024 年源表"
 
 ### Docker、systemd 或二进制
 
-**Docker。** 镜像为 `ghcr.io/hiq-ai/fixer`（`linux/amd64` 和 `linux/arm64`），固定版本用 `v0.6.3` 这样的标签。在 [Compose 示例](docker-compose.example.yml) 所在目录运行 `docker compose -f docker-compose.example.yml up -d`。服务监听 `8080`，数据保存在 `fixer-data` 卷；首次设置链接在 `docker compose -f docker-compose.example.yml logs fixer` 中。
+**Docker。** 镜像为 `ghcr.io/hiq-ai/fixer`（`linux/amd64` 和 `linux/arm64`），固定版本用 `v0.7.0` 这样的标签。在 [Compose 示例](docker-compose.example.yml) 所在目录运行 `docker compose -f docker-compose.example.yml up -d`。服务监听 `8080`，数据保存在 `fixer-data` 卷；首次设置链接在 `docker compose -f docker-compose.example.yml logs fixer` 中。
 
 **systemd。** 在 `/etc/systemd/system/fixer.service` 的 `[Service]` 中设置 `User=fixer`、`StateDirectory=fixer` 和 `ExecStart=/usr/local/bin/fixer serve --data /var/lib/fixer`，并在 `[Install]` 中设置 `WantedBy=multi-user.target`。创建系统用户 `fixer` 后，运行 `sudo systemctl enable --now fixer`；首次设置链接在 `sudo journalctl -u fixer` 中。
 
-**二进制。** 从 `https://download.hiq.earth/cli/fixer/latest/` 下载 `fixer_<os>_<arch>.tar.gz`（Windows 为 `fixer_windows_amd64.zip`）和 `checksums.txt`，指定版本从 `https://download.hiq.earth/cli/fixer/v<版本>/` 下载，或使用前面的安装脚本。`<os>` 为 `darwin`、`linux` 或 `windows`，`<arch>` 为 `amd64` 或 `arm64`。安装脚本可指定版本和安装目录：`curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- 0.6.3 ~/.local/bin`。执行 `fixer serve --data /path/to/fixer-data`。对外部署时使用 HTTPS 反向代理，并将 `base_url` 设为成员实际使用的地址。`--listen` 可覆盖当前进程从 TOML 读取的监听地址。
+**二进制。** 从 `https://download.hiq.earth/cli/fixer/latest/` 下载 `fixer_<os>_<arch>.tar.gz`（Windows 为 `fixer_windows_amd64.zip`）和 `checksums.txt`，指定版本从 `https://download.hiq.earth/cli/fixer/v<版本>/` 下载，或使用前面的安装脚本。`<os>` 为 `darwin`、`linux` 或 `windows`，`<arch>` 为 `amd64` 或 `arm64`。安装脚本可指定版本和安装目录：`curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- 0.7.0 ~/.local/bin`。执行 `fixer serve --data /path/to/fixer-data`。对外部署时使用 HTTPS 反向代理，并将 `base_url` 设为成员实际使用的地址。`--listen` 可覆盖当前进程从 TOML 读取的监听地址。
 
 ### `server.toml`
 
@@ -99,7 +114,7 @@ fixer edit FX-1 --title "核对 2024 年源表"
 
 - **钉钉：** 回调地址填 `<base_url>/auth/dingtalk/callback`，应用首页填 `<base_url>/`，从工作台打开即可免登。发送钉钉工作通知需配置应用的 `agent_id`。
 - **OIDC：** 在身份提供方登记 `<base_url>/auth/oidc/callback` 为重定向地址，再配置 issuer 和客户端 ID。
-- **登录与绑定：** 已绑定的身份登录后进入对应成员。没绑定过的身份会新建一个人类成员，不会挂到当前已登录的人身上。要把钉钉或 OIDC 绑到已有成员，先以该成员登录，在 **个人设置** 点 **绑定钉钉** 或 **绑定企业登录**。身份已被别人绑定，或本人已绑定另一个同类身份时，绑定会被拒绝。初始化后的第一个管理员也用这种方式绑定自己的钉钉。
+- **登录与绑定：** 已绑定的身份登录后进入对应成员。没绑定过的身份会新建一个人类成员，不会挂到当前已登录的人身上。要把钉钉或 OIDC 绑到已有成员，先以该成员登录，在 **个人设置** 点 **绑定钉钉** 或 **绑定 `oidc.name`**（按钮上显示 `oidc.name` 的值）。身份已被别人绑定，或本人已绑定另一个同类身份时，绑定会被拒绝。初始化后的第一个管理员也用这种方式绑定自己的钉钉。
 - **名字：** 绑定了钉钉或 OIDC 的人，每次登录和导入通讯录时名字更新为身份源上的名字；与其他成员重名时加上身份 ID 的短后缀。没绑定身份的人可以在个人设置里自己改名，也可由管理员改；agent 由归属人或管理员改名（`fixer admin member set <名字> --name <新名字>`）。
 - **导入钉钉通讯录：** 在 **管理 → 成员 → 同步钉钉通讯录** 勾选部门（含子部门）或人员后导入。CLI 用 `fixer admin sync dingtalk ls [部门 ID]` 浏览，用 `fixer admin sync dingtalk --dept <部门 ID> --user <userid>` 导入。导入的人首次登录前也可以被指派；按钉钉 ID 匹配到的已有成员会更新名字和邮箱。
 
@@ -114,6 +129,10 @@ fixer edit FX-1 --title "核对 2024 年源表"
 ### SQLite 与备份
 
 任务数据存在 `<data>/fixer.db`，使用 WAL 模式。完整备份时先停 Fixer，再复制整个数据目录或 Docker 卷，包括 `server.toml`。服务运行时如果只备份数据库，使用 SQLite 命令行的 `.backup`，不要直接复制单个 `fixer.db`。
+
+### 升级到 0.7
+
+0.7 首次启动时会给任务表加一列 `returned_at`。
 
 ### 从 0.5 升级
 
