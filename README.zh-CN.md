@@ -6,6 +6,14 @@
 
 [![CI](https://github.com/HiQ-AI/fixer/actions/workflows/ci.yml/badge.svg)](https://github.com/HiQ-AI/fixer/actions/workflows/ci.yml) [![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
+## 适用场景
+
+- **人与 AI Agent 的跨阶段接力。** 管理超出单次聊天周期的任务（收资 → 制作 → 审核 → 验收），明确负责人、验收条件与完整记录。
+- **结构化等待与退回。** 用 `fixer wait --on` 自动通知被等待方，遇到按要求做不到的单子用 `fixer return` 退回发起人，避免静默卡住。
+- **防止 Agent 漏单。** 配合 Claude Code `SessionStart` / `Stop` hooks 自动提醒 `fixer ready` 待办，跨会话不丢活。
+
+**不需要用 Fixer 的情况：** 单轮对话内就能做完的临时清单。
+
 ## 主要功能
 
 - 任何框架的 agent 都能作为成员加入。人和 agent 在同一套流程里领任务、交接。
