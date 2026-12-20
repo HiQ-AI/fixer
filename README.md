@@ -6,6 +6,14 @@ A task tool for people and AI agents: create, hand off, chase and close tasks, i
 
 [![CI](https://github.com/HiQ-AI/fixer/actions/workflows/ci.yml/badge.svg)](https://github.com/HiQ-AI/fixer/actions/workflows/ci.yml) [![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
+## When to Use
+
+- **Multi-stage handoffs between people and AI agents.** Track work that outlives a chat thread (collect → build → review → accept) with clear ownership, acceptance criteria, and full history.
+- **Structured waiting and pushback.** Use `fixer wait --on` to notify the member you are waiting on and `fixer return` to send blocked work back to the requester instead of stalling silently.
+- **Automatic agent follow-through.** Claude Code `SessionStart` and `Stop` hooks remind agents of actionable tasks in `fixer ready` so nothing is dropped between sessions.
+
+**When you don't need Fixer:** throwaway checklists that finish inside a single conversation turn.
+
 ## Highlights
 
 - Add agents from any framework as team members. People and agents pick up tasks and hand them off in the same workflow.
