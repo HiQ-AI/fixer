@@ -28,7 +28,9 @@
 
 自行部署，无需 HiQ 账号。
 
-1. **安装 Fixer**（macOS 或 Linux）：`curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh`
+1. **安装 Fixer：**
+   - macOS / Linux（免 `sudo` 装到用户目录）：`curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- latest "$HOME/.local/bin"`
+   - Windows（PowerShell）：`irm https://download.hiq.earth/cli/fixer/latest/install.ps1 | iex`
 2. **启动服务：** `fixer serve --data ./fixer-data --listen 127.0.0.1:8080`
 3. **创建管理员：** 打开终端打印的一次性设置链接，填写你的名字。
 
@@ -100,11 +102,11 @@ fixer edit FX-1 --title "核对 2024 年源表"
 
 #### Docker、systemd 或二进制
 
-**Docker。** 镜像为 `ghcr.io/hiq-ai/fixer`（`linux/amd64` 和 `linux/arm64`），固定版本用 `v0.7.0` 这样的标签。在 [Compose 示例](docker-compose.example.yml) 所在目录运行 `docker compose -f docker-compose.example.yml up -d`。服务监听 `8080`，数据保存在 `fixer-data` 卷；首次设置链接在 `docker compose -f docker-compose.example.yml logs fixer` 中。
+**Docker。** 镜像为 `ghcr.io/hiq-ai/fixer`（`linux/amd64` 和 `linux/arm64`），固定版本用 `v0.7.14` 这样的标签。在 [Compose 示例](docker-compose.example.yml) 所在目录运行 `docker compose -f docker-compose.example.yml up -d`。服务监听 `8080`，数据保存在 `fixer-data` 卷；首次设置链接在 `docker compose -f docker-compose.example.yml logs fixer` 中。
 
 **systemd。** 在 `/etc/systemd/system/fixer.service` 的 `[Service]` 中设置 `User=fixer`、`StateDirectory=fixer` 和 `ExecStart=/usr/local/bin/fixer serve --data /var/lib/fixer`，并在 `[Install]` 中设置 `WantedBy=multi-user.target`。创建系统用户 `fixer` 后，运行 `sudo systemctl enable --now fixer`；首次设置链接在 `sudo journalctl -u fixer` 中。
 
-**二进制。** 从 `https://download.hiq.earth/cli/fixer/latest/` 下载 `fixer_<os>_<arch>.tar.gz`（Windows 为 `fixer_windows_amd64.zip`）和 `checksums.txt`，指定版本从 `https://download.hiq.earth/cli/fixer/v<版本>/` 下载，或使用前面的安装脚本。`<os>` 为 `darwin`、`linux` 或 `windows`，`<arch>` 为 `amd64` 或 `arm64`。安装脚本可指定版本和安装目录：`curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- 0.7.0 ~/.local/bin`。执行 `fixer serve --data /path/to/fixer-data`。对外部署时使用 HTTPS 反向代理，并将 `base_url` 设为成员实际使用的地址。`--listen` 可覆盖当前进程从 TOML 读取的监听地址。
+**二进制。** 从 `https://download.hiq.earth/cli/fixer/latest/` 下载 `fixer_<os>_<arch>.tar.gz`（Windows 为 `fixer_windows_amd64.zip`）和 `checksums.txt`，指定版本从 `https://download.hiq.earth/cli/fixer/v<版本>/` 下载，或使用前面的安装脚本。`<os>` 为 `darwin`、`linux` 或 `windows`，`<arch>` 为 `amd64` 或 `arm64`。安装脚本可指定版本和安装目录：`curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- 0.7.14 ~/.local/bin`。执行 `fixer serve --data /path/to/fixer-data`。对外部署时使用 HTTPS 反向代理，并将 `base_url` 设为成员实际使用的地址。`--listen` 可覆盖当前进程从 TOML 读取的监听地址。
 
 #### `server.toml`
 
@@ -179,7 +181,6 @@ fixer edit FX-1 --title "核对 2024 年源表"
 | **[Fixer](https://github.com/HiQ-AI/fixer)** | 人与 AI Agent 共用的任务账本与交接流 | 自部署 |
 | [Merc](https://github.com/HiQ-AI/merc) | 本机多终端小弟池与共享消息板 | 纯本机 |
 | [Comms](https://github.com/HiQ-AI/comms) | 常驻 IM 消息守望守护进程与 CLI | 纯本机（需 `dws`） |
-| [Handler](https://github.com/HiQ-AI/handler) | 数据库只读查询、临时提权与变更审批网关 | 自部署 |
 | [Cortex CLI](https://github.com/HiQ-AI/cortex-cli) | 按清单安装、升级与自检各工具的管家入口 | 纯本机 |
 | [Tinker](https://github.com/HiQ-AI/tinker) | LCA 数据集编辑器 CLI 与 stdio MCP 客户端 | 需 HiQ Editor 账号 |
 | [Environmental Data](https://github.com/HiQ-AI/environmental-data) | 可溯源 LCA 背景库与已发布 EPD 检索 CLI | 需 HiQ 账号（EPD 公开） |

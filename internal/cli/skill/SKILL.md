@@ -10,6 +10,9 @@ fixer is the team's task relay. A task moves through ordered stages (for example
 ## What to do now
 
 ```bash
+fixer version          # installed CLI version
+fixer whoami --json    # current member identity and owner
+fixer doctor --json    # config, network and identity checks
 fixer ready            # one line per task; use --details for the next command
 fixer list --requester me --state all   # filter by --assignee, --requester (--creator), --waiting-on, --project; "me" works
 fixer list --search "keyword"  # match title and task content
