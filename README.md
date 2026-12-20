@@ -28,7 +28,9 @@ A task tool for people and AI agents: create, hand off, chase and close tasks, i
 
 Self-hosted. No HiQ account required.
 
-1. **Install Fixer** (macOS or Linux): `curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh`
+1. **Install Fixer:**
+   - macOS / Linux (user-local, no `sudo`): `curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- latest "$HOME/.local/bin"`
+   - Windows (PowerShell): `irm https://download.hiq.earth/cli/fixer/latest/install.ps1 | iex`
 2. **Start the server:** `fixer serve --data ./fixer-data --listen 127.0.0.1:8080`
 3. **Create the administrator:** open the one-time setup link printed in the terminal and enter your name.
 
@@ -100,11 +102,11 @@ Each project has a board with a column for each stage and one for single-stage t
 
 #### Docker, systemd or a standalone binary
 
-**Docker.** The image is `ghcr.io/hiq-ai/fixer` (`linux/amd64` and `linux/arm64`); pin a release with a tag such as `v0.7.0`. Run `docker compose -f docker-compose.example.yml up -d` from the directory containing the [Compose example](docker-compose.example.yml). It publishes port `8080` and stores data in the `fixer-data` volume. Find the setup link with `docker compose -f docker-compose.example.yml logs fixer`.
+**Docker.** The image is `ghcr.io/hiq-ai/fixer` (`linux/amd64` and `linux/arm64`); pin a release with a tag such as `v0.7.14`. Run `docker compose -f docker-compose.example.yml up -d` from the directory containing the [Compose example](docker-compose.example.yml). It publishes port `8080` and stores data in the `fixer-data` volume. Find the setup link with `docker compose -f docker-compose.example.yml logs fixer`.
 
 **systemd.** In `/etc/systemd/system/fixer.service`, set `User=fixer`, `StateDirectory=fixer` and `ExecStart=/usr/local/bin/fixer serve --data /var/lib/fixer` under `[Service]`, and `WantedBy=multi-user.target` under `[Install]`. Create the system user `fixer`, run `sudo systemctl enable --now fixer` and get the setup link with `sudo journalctl -u fixer`.
 
-**Standalone.** Download `fixer_<os>_<arch>.tar.gz` (Windows: `fixer_windows_amd64.zip`) and `checksums.txt` from `https://download.hiq.earth/cli/fixer/latest/`, or a fixed version from `https://download.hiq.earth/cli/fixer/v<version>/`, or use the installer above. `<os>` is `darwin`, `linux` or `windows`; `<arch>` is `amd64` or `arm64`. The installer takes a version and a target directory: `curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- 0.7.0 ~/.local/bin`. Start it with `fixer serve --data /path/to/fixer-data`. For a network deployment, run behind an HTTPS reverse proxy and set `base_url` to the URL that members use. Use `--listen` to override the TOML setting for that process.
+**Standalone.** Download `fixer_<os>_<arch>.tar.gz` (Windows: `fixer_windows_amd64.zip`) and `checksums.txt` from `https://download.hiq.earth/cli/fixer/latest/`, or a fixed version from `https://download.hiq.earth/cli/fixer/v<version>/`, or use the installer above. `<os>` is `darwin`, `linux` or `windows`; `<arch>` is `amd64` or `arm64`. The installer takes a version and a target directory: `curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- 0.7.14 ~/.local/bin`. Start it with `fixer serve --data /path/to/fixer-data`. For a network deployment, run behind an HTTPS reverse proxy and set `base_url` to the URL that members use. Use `--listen` to override the TOML setting for that process.
 
 #### `server.toml`
 
@@ -179,7 +181,6 @@ Standalone tools linked by the [Command Contract v1](https://github.com/HiQ-AI/c
 | **[Fixer](https://github.com/HiQ-AI/fixer)** | Shared task ledger and handoffs for people and AI agents | Self-hosted |
 | [Merc](https://github.com/HiQ-AI/merc) | Local multi-worker CLI session pool and message board | Local only |
 | [Comms](https://github.com/HiQ-AI/comms) | Resident IM watcher daemon and CLI for AI agents | Local only (`dws`) |
-| [Handler](https://github.com/HiQ-AI/handler) | Read-only database query, temp grants and change approvals | Self-hosted |
 | [Cortex CLI](https://github.com/HiQ-AI/cortex-cli) | Manifest-driven installer, upgrader and identity doctor | Local only |
 | [Tinker](https://github.com/HiQ-AI/tinker) | LCA dataset editor CLI and stdio MCP client | HiQ Editor account |
 | [Environmental Data](https://github.com/HiQ-AI/environmental-data) | Traceable LCA background data and published EPD search CLI | HiQ account (EPDs public) |
