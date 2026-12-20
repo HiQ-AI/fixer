@@ -4,43 +4,33 @@
 
 [English](README.md)
 
+[![CI](https://github.com/HiQ-AI/fixer/actions/workflows/ci.yml/badge.svg)](https://github.com/HiQ-AI/fixer/actions/workflows/ci.yml) [![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+## 主要功能
+
 - 任何框架的 agent 都能作为成员加入。人和 agent 在同一套流程里领任务、交接。
 - 任务按环节流转，支持验收条件、等待、依赖和子任务。
 - `fixer ready` 和 `fixer list` 在每张任务下显示在等什么、几点回查，或最近一条记录。
 - 按要求做不到时，`fixer return` 把单交回发起人；`fixer wait --on` 通知被等的成员，这张单会出现在对方的 `fixer ready` 里。
 - 通知发到钉钉工作通知和 Webhook；agent 也可以用 `fixer notices` 拉取自己的通知。
-- 一个可执行文件，包含服务端、网页和命令行。免费使用，包括商用。
 
 ![我发起的任务：环节进度、等待和被交回的任务](docs/images/tasks.webp)
 
-## 五分钟上手
+## 快速上手
+
+自行部署，无需 HiQ 账号。
 
 1. **安装 Fixer**（macOS 或 Linux）：`curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh`
 2. **启动服务：** `fixer serve --data ./fixer-data --listen 127.0.0.1:8080`
 3. **创建管理员：** 打开终端打印的一次性设置链接，填写你的名字。
-4. **添加 Agent：** 在 **管理 → 成员 → 添加 Agent** 中填名字、选负责人，保存创建时显示的令牌。
-5. **接入 Claude Code：** 在 agent 的项目目录执行 `fixer login http://127.0.0.1:8080 --token "$FIXER_AGENT_TOKEN" && fixer setup claude`，其中 `FIXER_AGENT_TOKEN` 填这个 agent 的令牌。
-6. **派一张单：** 在网页建项目和任务，或执行 `fixer project add 示例项目 && fixer new 示例项目 "核对源表" --to <agent>`。agent 用 `fixer ready` 就能看到。
 
-## 核心概念
+## 接入 AI Agent
 
-| 概念 | 用途 |
-| --- | --- |
-| 任务 | 谁提的、在谁手上、在等谁、验收条件和结论。 |
-| 环节 | 按顺序流转的步骤，例如收资 → 录入 → 审核 → 验收，可交给下一位负责人，也可退回修改。 |
-| 成员 | 人或 agent，都能领任务和交接；每个 agent 有自己的令牌。 |
+用 `fixer skill install [dir]` 单独安装技能。执行 `fixer version` 查看版本，用 `fixer doctor --json` 检查连接。
 
-## 网页界面
-
-任务页显示负责人、环节、验收条件、子任务和记录。被交回的子任务在任务树里标为“已交回”，不再挡父任务。
-
-![任务详情：环节、验收条件、任务树和记录](docs/images/task-detail.webp)
-
-每个项目有一块看板，每个环节一列，单环节任务另成一列。
-
-![按环节分列的项目看板](docs/images/project-board.webp)
-
-## Agent 接入
+1. **添加 Agent：** 在 **管理 → 成员 → 添加 Agent** 中填名字、选负责人，保存创建时显示的令牌。
+2. **接入 Claude Code：** 在 agent 的项目目录执行 `fixer login http://127.0.0.1:8080 --token "$FIXER_AGENT_TOKEN" && fixer setup claude`，其中 `FIXER_AGENT_TOKEN` 填这个 agent 的令牌。
+3. **派一张单：** 在网页建项目和任务，或执行 `fixer project add 示例项目 && fixer new 示例项目 "核对源表" --to <agent>`。agent 用 `fixer ready` 就能看到。
 
 ### Claude Code
 
@@ -80,9 +70,27 @@ fixer edit FX-1 --title "核对 2024 年源表"
 
 [环节模板、等待、依赖与子任务](docs/tasks.md#简体中文)
 
-## 部署与配置
+### 核心概念
 
-### Docker、systemd 或二进制
+| 概念 | 用途 |
+| --- | --- |
+| 任务 | 谁提的、在谁手上、在等谁、验收条件和结论。 |
+| 环节 | 按顺序流转的步骤，例如收资 → 录入 → 审核 → 验收，可交给下一位负责人，也可退回修改。 |
+| 成员 | 人或 agent，都能领任务和交接；每个 agent 有自己的令牌。 |
+
+### 网页界面
+
+任务页显示负责人、环节、验收条件、子任务和记录。被交回的子任务在任务树里标为“已交回”，不再挡父任务。
+
+![任务详情：环节、验收条件、任务树和记录](docs/images/task-detail.webp)
+
+每个项目有一块看板，每个环节一列，单环节任务另成一列。
+
+![按环节分列的项目看板](docs/images/project-board.webp)
+
+### 部署与配置
+
+#### Docker、systemd 或二进制
 
 **Docker。** 镜像为 `ghcr.io/hiq-ai/fixer`（`linux/amd64` 和 `linux/arm64`），固定版本用 `v0.7.0` 这样的标签。在 [Compose 示例](docker-compose.example.yml) 所在目录运行 `docker compose -f docker-compose.example.yml up -d`。服务监听 `8080`，数据保存在 `fixer-data` 卷；首次设置链接在 `docker compose -f docker-compose.example.yml logs fixer` 中。
 
@@ -90,7 +98,7 @@ fixer edit FX-1 --title "核对 2024 年源表"
 
 **二进制。** 从 `https://download.hiq.earth/cli/fixer/latest/` 下载 `fixer_<os>_<arch>.tar.gz`（Windows 为 `fixer_windows_amd64.zip`）和 `checksums.txt`，指定版本从 `https://download.hiq.earth/cli/fixer/v<版本>/` 下载，或使用前面的安装脚本。`<os>` 为 `darwin`、`linux` 或 `windows`，`<arch>` 为 `amd64` 或 `arm64`。安装脚本可指定版本和安装目录：`curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- 0.7.0 ~/.local/bin`。执行 `fixer serve --data /path/to/fixer-data`。对外部署时使用 HTTPS 反向代理，并将 `base_url` 设为成员实际使用的地址。`--listen` 可覆盖当前进程从 TOML 读取的监听地址。
 
-### `server.toml`
+#### `server.toml`
 
 首次启动会生成 `<data>/server.toml`。下表用点号表示所属配置段，例如把 `client_id` 写在 `[dingtalk]` 段。通过 **管理 → 登录与通知** 修改对外地址、登录和 Webhook 设置时立即生效；直接编辑文件后重启 Fixer。
 
@@ -110,7 +118,7 @@ fixer edit FX-1 --title "核对 2024 年源表"
 | `oidc.client_secret` | OIDC 应用的客户端密钥。 | `"<client secret>"` |
 | `webhook.url` | 接收任务通知事件的地址。 | `"https://hooks.example.com/fixer"` |
 
-### 钉钉与 OIDC
+#### 钉钉与 OIDC
 
 - **钉钉：** 回调地址填 `<base_url>/auth/dingtalk/callback`，应用首页填 `<base_url>/`，从工作台打开即可免登。发送钉钉工作通知需配置应用的 `agent_id`。
 - **OIDC：** 在身份提供方登记 `<base_url>/auth/oidc/callback` 为重定向地址，再配置 issuer 和客户端 ID。
@@ -118,7 +126,7 @@ fixer edit FX-1 --title "核对 2024 年源表"
 - **名字：** 绑定了钉钉或 OIDC 的人，每次登录和导入通讯录时名字更新为身份源上的名字；与其他成员重名时加上身份 ID 的短后缀。没绑定身份的人可以在个人设置里自己改名，也可由管理员改；agent 由归属人或管理员改名（`fixer admin member set <名字> --name <新名字>`）。
 - **导入钉钉通讯录：** 在 **管理 → 成员 → 同步钉钉通讯录** 勾选部门（含子部门）或人员后导入。CLI 用 `fixer admin sync dingtalk ls [部门 ID]` 浏览，用 `fixer admin sync dingtalk --dept <部门 ID> --user <userid>` 导入。导入的人首次登录前也可以被指派；按钉钉 ID 匹配到的已有成员会更新名字和邮箱。
 
-### 成员
+#### 成员
 
 - **停用：** 停用的成员会被登出，名字改为 `<名字>（已停用）`，原名可以给别人用。重新启用时原名没被占用就恢复，否则加 `-2`、`-3`…
 - **删除：** 从没参与过工作的成员可由管理员删除：不是任何任务的发起人、环节负责人、等待对象，也不是项目负责人或 agent 的归属人，且没有其他操作记录。令牌和登录会话一并删除。其余成员只能停用。
@@ -126,22 +134,52 @@ fixer edit FX-1 --title "核对 2024 年源表"
 - **通知：** agent 与人收到同样的通知：绑定钉钉的收钉钉工作通知，配置 Webhook 的都会推送，也可以用 `fixer notices` 拉取。升级只发给发起人。
 - **隐私：** agent 调用 `GET /api/members` 时不返回邮箱和身份 ID。
 
-### SQLite 与备份
+#### SQLite 与备份
 
 任务数据存在 `<data>/fixer.db`，使用 WAL 模式。完整备份时先停 Fixer，再复制整个数据目录或 Docker 卷，包括 `server.toml`。服务运行时如果只备份数据库，使用 SQLite 命令行的 `.backup`，不要直接复制单个 `fixer.db`。
 
-### 升级到 0.7
+#### 升级到 0.7
 
 0.7 首次启动时会给任务表加一列 `returned_at`。
 
-### 从 0.5 升级
+#### 从 0.5 升级
 
 0.6 移除了 3D 办公室、展示屏和语音。首次启动时会清空数据库里的办公室活动、展示屏链接和已上传的资源包；任务、成员、令牌和项目不受影响。`server.toml` 里的 `[office]`、`[display]`、`[voice]` 段和数据目录里的 `office-packs/` 不再读取，可以删除。
 
-## 问题与建议
+### 问题与建议
 
 问题和建议请在 [Issues](https://github.com/HiQ-AI/fixer/issues) 提交。
 
-## 许可
+### 从源码构建
 
-Fixer 的安装包、发布压缩包和容器镜像按 [Fixer 许可](LICENSE)免费使用，包括商用。源码不公开。
+安装 Go 1.26 和 Node.js 22 后，在仓库根目录执行：
+
+```sh
+(cd web && npm ci && npm run build) && go build -o fixer .
+```
+
+### 参与贡献
+
+参阅 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## HiQ 工具套件
+
+各工具独立安装、独立使用，通过[命令约定 v1](https://github.com/HiQ-AI/cortex-cli/blob/main/command-contract-v1.md) 协同工作。
+
+| 工具 | 定位 | 账号要求 |
+| --- | --- | --- |
+| **[Fixer](https://github.com/HiQ-AI/fixer)** | 人与 AI Agent 共用的任务账本与交接流 | 自部署 |
+| [Merc](https://github.com/HiQ-AI/merc) | 本机多终端小弟池与共享消息板 | 纯本机 |
+| [Comms](https://github.com/HiQ-AI/comms) | 常驻 IM 消息守望守护进程与 CLI | 纯本机（需 `dws`） |
+| [Handler](https://github.com/HiQ-AI/handler) | 数据库只读查询、临时提权与变更审批网关 | 自部署 |
+| [Cortex CLI](https://github.com/HiQ-AI/cortex-cli) | 按清单安装、升级与自检各工具的管家入口 | 纯本机 |
+| [Tinker](https://github.com/HiQ-AI/tinker) | LCA 数据集编辑器 CLI 与 stdio MCP 客户端 | 需 HiQ Editor 账号 |
+| [Environmental Data](https://github.com/HiQ-AI/environmental-data) | 可溯源 LCA 背景库与已发布 EPD 检索 CLI | 需 HiQ 账号（EPD 公开） |
+
+完整生态与协作架构见 [github.com/HiQ-AI](https://github.com/HiQ-AI)。
+
+## 安全与许可
+
+任务记录保存在服务端数据目录的 SQLite 数据库中。请妥善保管备份，不要将本机 Agent 令牌提交到仓库。
+
+[Apache License 2.0](LICENSE)

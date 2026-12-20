@@ -1,0 +1,1545 @@
+package core
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const taskSelect = `SELECT t.id, t.project_id, p.name, t.title, t.template, t.requester_id, r.name, t.parent_id, t.from_id, t.stage, t.state,
+  t.waiting_on_id, COALESCE(w.name, ''), t.waiting_for, t.chase_from, t.claimed_as, t.due_at, t.result, t.confidential, t.progress, t.created_at, t.updated_at, t.done_at, t.returned_at,
+  (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.state = 'done'),
+  (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.returned_at IS NOT NULL),
+  (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.state <> 'done' AND c.returned_at IS NULL),
+  (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id)
+FROM tasks t
+JOIN projects p ON p.id = t.project_id
+JOIN members r ON r.id = t.requester_id
+JOIN stages cs ON cs.task_id = t.id AND cs.idx = t.stage
+LEFT JOIN members w ON w.id = t.waiting_on_id
+WHERE `
+
+func (s *Service) loadTasks(ctx context.Context, q querier, where string, args ...any) ([]Task, error) {
+	rows, err := q.QueryContext(ctx, taskSelect+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	tasks := []Task{}
+	index := map[int64]int{}
+	for rows.Next() {
+		var t Task
+		var waitingOn, parent, from, progress sql.NullInt64
+		var chaseFrom, due, done, returned sql.NullString
+		var created, updated string
+		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Project, &t.Title, &t.Template, &t.RequesterID, &t.Requester, &parent, &from, &t.Stage, &t.State,
+			&waitingOn, &t.WaitingOn, &t.WaitingFor, &chaseFrom, &t.ClaimedAs, &due, &t.Result, &t.Confidential, &progress, &created, &updated, &done, &returned,
+			&t.ChildrenDone, &t.ChildrenReturned, &t.ChildrenOpen, &t.ChildrenTotal); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		t.Ref = s.Ref(t.ID)
+		if waitingOn.Valid {
+			t.WaitingOnID = &waitingOn.Int64
+		}
+		if progress.Valid {
+			p := int(progress.Int64)
+			t.Progress = &p
+		}
+		if parent.Valid {
+			t.ParentID = &parent.Int64
+			t.ParentRef = s.Ref(parent.Int64)
+		}
+		if from.Valid {
+			t.FromID = &from.Int64
+			t.FromRef = s.Ref(from.Int64)
+		}
+		t.ChaseFrom = parseNullTS(chaseFrom)
+		if t.State == "waiting" && t.ChaseFrom != nil {
+			at := t.ChaseFrom.Add(ChaseAfter)
+			t.ChaseAt = &at
+		}
+		t.DueAt = parseNullTS(due)
+		t.DoneAt = parseNullTS(done)
+		t.ReturnedAt = parseNullTS(returned)
+		t.CreatedAt = parseTS(created)
+		t.UpdatedAt = parseTS(updated)
+		t.DependsOn = []string{}
+		t.Criteria = []Criterion{}
+		index[t.ID] = len(tasks)
+		tasks = append(tasks, t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(tasks) == 0 {
+		return tasks, nil
+	}
+	ids := make([]string, 0, len(tasks))
+	for _, t := range tasks {
+		ids = append(ids, strconv.FormatInt(t.ID, 10))
+	}
+	in := strings.Join(ids, ",")
+	err = eachRow(ctx, q, `SELECT s.task_id, s.idx, s.name, s.assignee_id, m.name, m.kind, s.result, s.entered_at, s.spent_seconds, s.sent_back
+FROM stages s JOIN members m ON m.id = s.assignee_id WHERE s.task_id IN (`+in+`) ORDER BY s.task_id, s.idx`, func(rows *sql.Rows) error {
+		var taskID int64
+		var st Stage
+		var entered sql.NullString
+		if err := rows.Scan(&taskID, &st.Idx, &st.Name, &st.AssigneeID, &st.Assignee, &st.AssigneeKind, &st.Result, &entered, &st.SpentSeconds, &st.SentBack); err != nil {
+			return err
+		}
+		st.EnteredAt = parseNullTS(entered)
+		t := &tasks[index[taskID]]
+		t.Stages = append(t.Stages, st)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = eachRow(ctx, q, `SELECT d.task_id, d.depends_on_id, dt.state FROM deps d JOIN tasks dt ON dt.id = d.depends_on_id WHERE d.task_id IN (`+in+`) ORDER BY d.depends_on_id`, func(rows *sql.Rows) error {
+		var taskID, dep int64
+		var state string
+		if err := rows.Scan(&taskID, &dep, &state); err != nil {
+			return err
+		}
+		t := &tasks[index[taskID]]
+		t.DependsOn = append(t.DependsOn, s.Ref(dep))
+		if state != "done" {
+			t.Blocked = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = eachRow(ctx, q, `SELECT c.task_id, c.idx, c.text, COALESCE(m.name, ''), c.checked_at FROM criteria c LEFT JOIN members m ON m.id = c.checked_by WHERE c.task_id IN (`+in+`) ORDER BY c.task_id, c.idx`, func(rows *sql.Rows) error {
+		var taskID int64
+		var c Criterion
+		var at sql.NullString
+		if err := rows.Scan(&taskID, &c.Idx, &c.Text, &c.CheckedBy, &at); err != nil {
+			return err
+		}
+		c.CheckedAt = parseNullTS(at)
+		c.Checked = c.CheckedAt != nil
+		t := &tasks[index[taskID]]
+		t.Criteria = append(t.Criteria, c)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i := range tasks {
+		t := &tasks[i]
+		cur := t.Stages[t.Stage]
+		t.StageName = cur.Name
+		t.AssigneeID = cur.AssigneeID
+		t.Assignee = cur.Assignee
+	}
+	return tasks, nil
+}
+
+func eachRow(ctx context.Context, q querier, query string, fn func(*sql.Rows) error) error {
+	rows, err := q.QueryContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := fn(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func (s *Service) getTask(ctx context.Context, q querier, id int64) (Task, error) {
+	ts, err := s.loadTasks(ctx, q, `t.id = ?`, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if len(ts) == 0 {
+		return Task{}, NotFound("任务不存在：%s", s.Ref(id))
+	}
+	return ts[0], nil
+}
+
+func (s *Service) parseDue(v string) (*time.Time, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil, nil
+	}
+	if t, err := time.ParseInLocation("2006-01-02", v, s.Loc); err == nil {
+		end := t.Add(24*time.Hour - time.Second)
+		return &end, nil
+	}
+	if t, err := time.ParseInLocation("2006-01-02 15:04", v, s.Loc); err == nil {
+		return &t, nil
+	}
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return &t, nil
+	}
+	return nil, BadRequest("invalid_due", "截止时间格式无效：%s（用 2006-01-02 或 2006-01-02 15:04）", v)
+}
+
+type StageInput struct {
+	Name string `json:"name"`
+	Who  string `json:"who"`
+}
+
+type NewTaskInput struct {
+	Project      string            `json:"project"`
+	Title        string            `json:"title"`
+	To           string            `json:"to"`
+	Stages       []StageInput      `json:"stages"`
+	Template     string            `json:"template"`
+	Who          map[string]string `json:"who"`
+	After        []string          `json:"after"`
+	Parent       string            `json:"parent"`
+	From         string            `json:"from"`
+	AC           []string          `json:"ac"`
+	Due          string            `json:"due"`
+	Confidential bool              `json:"confidential"`
+}
+
+func (s *Service) NewTask(ctx context.Context, a Actor, in NewTaskInput) (Task, []Notice, error) {
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" {
+		return Task{}, nil, BadRequest("invalid_title", "标题不能为空")
+	}
+	due, err := s.parseDue(in.Due)
+	if err != nil {
+		return Task{}, nil, err
+	}
+	modes := 0
+	for _, set := range []bool{in.To != "", len(in.Stages) > 0, in.Template != ""} {
+		if set {
+			modes++
+		}
+	}
+	if modes > 1 {
+		return Task{}, nil, BadRequest("invalid_stages", "--to、--stages、--template 只能用一个")
+	}
+	if in.Template == "" && len(in.Who) > 0 {
+		return Task{}, nil, BadRequest("invalid_stages", "--who 需要配合 --template")
+	}
+	after, err := s.parseRefs(in.After)
+	if err != nil {
+		return Task{}, nil, err
+	}
+	var parentID, fromID *int64
+	for _, x := range []struct {
+		ref string
+		dst **int64
+	}{{in.Parent, &parentID}, {in.From, &fromID}} {
+		if x.ref == "" {
+			continue
+		}
+		id, err := s.ParseRef(x.ref)
+		if err != nil {
+			return Task{}, nil, err
+		}
+		*x.dst = &id
+	}
+	acs := cleanCriteria(in.AC)
+	var task Task
+	var notices []Notice
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		p, err := projectByRef(ctx, tx, in.Project)
+		if err != nil {
+			return err
+		}
+		stages, err := resolveStages(ctx, tx, a, in, p)
+		if err != nil {
+			return err
+		}
+		assignees := make([]Member, len(stages))
+		for i, st := range stages {
+			m, err := memberByName(ctx, tx, st.Who)
+			if err != nil {
+				return err
+			}
+			assignees[i] = m
+		}
+		linked := append([]int64{}, after...)
+		if parentID != nil {
+			linked = append(linked, *parentID)
+		}
+		if fromID != nil {
+			linked = append(linked, *fromID)
+		}
+		for _, id := range linked {
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE id = ?`, id).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return NotFound("任务不存在：%s", s.Ref(id))
+			}
+		}
+		n := ts(now())
+		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (project_id, title, template, requester_id, parent_id, from_id, stage, state, due_at, confidential, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 'open', ?, ?, ?, ?)`,
+			p.ID, in.Title, in.Template, a.ID, parentID, fromID, nullTS(due), in.Confidential, n, n)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		var trail []string
+		for i, st := range stages {
+			var entered any
+			if i == 0 {
+				entered = n
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO stages (task_id, idx, name, assignee_id, entered_at) VALUES (?, ?, ?, ?, ?)`, id, i, st.Name, assignees[i].ID, entered); err != nil {
+				return err
+			}
+			if st.Name != "" {
+				trail = append(trail, st.Name+":"+assignees[i].Name)
+			} else {
+				trail = append(trail, assignees[i].Name)
+			}
+		}
+		if err := insertCriteria(ctx, tx, id, acs); err != nil {
+			return err
+		}
+		for _, dep := range after {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO deps (task_id, depends_on_id) VALUES (?, ?)`, id, dep); err != nil {
+				return err
+			}
+		}
+		parts := []string{in.Title, strings.Join(trail, " → ")}
+		if len(after) > 0 {
+			parts = append(parts, "依赖 "+s.refs(after))
+		}
+		if parentID != nil {
+			parts = append(parts, "父任务 "+s.Ref(*parentID))
+		}
+		if fromID != nil {
+			parts = append(parts, "发现于 "+s.Ref(*fromID))
+		}
+		if len(acs) > 0 {
+			parts = append(parts, "验收条件 "+strconv.Itoa(len(acs))+" 条")
+		}
+		if due != nil {
+			parts = append(parts, "截止 "+due.In(s.Loc).Format("2006-01-02 15:04"))
+		}
+		if in.Confidential {
+			parts = append(parts, "保密")
+		}
+		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: id, kind: "created", to: intp(0), content: strings.Join(parts, "｜")}); err != nil {
+			return err
+		}
+		task, err = s.getTask(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !task.Blocked {
+			notices = turnNotice(task, assignees[0], a, "")
+		}
+		return saveNotices(ctx, tx, notices)
+	})
+	return task, notices, err
+}
+
+func resolveStages(ctx context.Context, tx *sql.Tx, a Actor, in NewTaskInput, p Project) ([]StageInput, error) {
+	switch {
+	case in.Template != "":
+		tpl, err := templateFor(ctx, tx, in.Template, p.Category)
+		if err != nil {
+			return nil, err
+		}
+		var stages []StageInput
+		var missing []string
+		for _, name := range tpl.Stages {
+			who := in.Who[name]
+			if who == "" {
+				missing = append(missing, name)
+			}
+			stages = append(stages, StageInput{Name: name, Who: who})
+		}
+		for name := range in.Who {
+			if !contains(tpl.Stages, name) {
+				return nil, BadRequest("invalid_stages", "模板 %s 没有环节：%s", tpl.Name, name)
+			}
+		}
+		if len(missing) > 0 {
+			return nil, BadRequest("missing_assignee", "这些环节没有负责人：%s", strings.Join(missing, "、"))
+		}
+		return stages, nil
+	case len(in.Stages) > 0:
+		names := make([]string, len(in.Stages))
+		var missing []string
+		for i, st := range in.Stages {
+			names[i] = st.Name
+			if st.Who == "" {
+				missing = append(missing, st.Name)
+			}
+		}
+		if err := checkStageNames(names); err != nil {
+			return nil, err
+		}
+		if len(missing) > 0 {
+			return nil, BadRequest("missing_assignee", "这些环节没有负责人：%s", strings.Join(missing, "、"))
+		}
+		return in.Stages, nil
+	default:
+		who := in.To
+		if who == "" {
+			who = a.Name
+		}
+		return []StageInput{{Name: "", Who: who}}, nil
+	}
+}
+
+func (s *Service) refs(ids []int64) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = s.Ref(id)
+	}
+	return strings.Join(parts, " ")
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func turnNotice(t Task, to Member, from Actor, body string) []Notice {
+	if to.ID == from.ID || to.Disabled {
+		return nil
+	}
+	kind := "turn"
+	if strings.Contains(t.StageName, "验收") {
+		kind = "accept"
+	}
+	return []Notice{{To: to, Kind: kind, TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: from.Name, Body: body}}
+}
+
+func (s *Service) mutate(ctx context.Context, a Actor, id int64, fn func(tx *sql.Tx, t *Task) ([]Notice, error)) (Task, []Notice, error) {
+	var task Task
+	var notices []Notice
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		t, err := s.getTask(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		notices, err = fn(tx, &t)
+		if err != nil {
+			return err
+		}
+		if err := saveNotices(ctx, tx, notices); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated_at = ? WHERE id = ?`, ts(now()), id); err != nil {
+			return err
+		}
+		task, err = s.getTask(ctx, tx, id)
+		return err
+	})
+	return task, notices, err
+}
+
+func (s *Service) control(ctx context.Context, a Actor, id int64, fn func(tx *sql.Tx, t *Task) ([]Notice, error)) (Task, []Notice, error) {
+	return s.mutate(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if err := requireControl(ctx, tx, a, t); err != nil {
+			return nil, err
+		}
+		return fn(tx, t)
+	})
+}
+
+func requireControl(ctx context.Context, q querier, a Actor, t *Task) error {
+	if a.IsAdmin || a.ID == t.AssigneeID || a.ID == t.RequesterID {
+		return nil
+	}
+	contacts := []string{t.Assignee + "（负责人）"}
+	if t.RequesterID != t.AssigneeID {
+		contacts = append(contacts, t.Requester+"（发起人）")
+	}
+	for _, id := range []int64{t.AssigneeID, t.RequesterID} {
+		m, err := memberOf(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if m.Kind != "agent" || m.OwnerID == nil {
+			continue
+		}
+		if *m.OwnerID == a.ID {
+			return nil
+		}
+		if c := m.Owner + "（" + m.Name + " 的归属人）"; !contains(contacts, c) {
+			contacts = append(contacts, c)
+		}
+	}
+	return Forbidden("任务 %s 当前在 %s 名下，你不能改它的状态；可以找 %s 或管理员", t.Ref, t.Assignee, strings.Join(contacts, "、"))
+}
+
+func leaveStage(ctx context.Context, tx *sql.Tx, t *Task, idx int) error {
+	st := t.Stages[idx]
+	if st.EnteredAt == nil {
+		return nil
+	}
+	spent := int64(now().Sub(*st.EnteredAt).Seconds())
+	_, err := tx.ExecContext(ctx, `UPDATE stages SET entered_at = NULL, spent_seconds = spent_seconds + ? WHERE task_id = ? AND idx = ?`, spent, t.ID, idx)
+	return err
+}
+
+func enterStage(ctx context.Context, tx *sql.Tx, t *Task, idx int) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE stages SET entered_at = ? WHERE task_id = ? AND idx = ?`, ts(now()), t.ID, idx); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE tasks SET stage = ?, state = 'open', waiting_on_id = NULL, waiting_for = '', chase_from = NULL, claimed_as = '', returned_at = NULL WHERE id = ?`, idx, t.ID)
+	return err
+}
+
+func (s *Service) requireOpen(t *Task) error {
+	if t.State == "done" {
+		return BadRequest("task_done", "任务 %s 已完成", t.Ref)
+	}
+	return nil
+}
+
+func (s *Service) requireChildrenDone(ctx context.Context, tx *sql.Tx, t *Task) error {
+	if t.ChildrenOpen == 0 {
+		return nil
+	}
+	open, err := s.loadTasks(ctx, tx, `t.parent_id = ? AND t.state <> 'done' AND t.returned_at IS NULL ORDER BY t.id`, t.ID)
+	if err != nil {
+		return err
+	}
+	parts := make([]string, len(open))
+	for i, c := range open {
+		parts[i] = c.Ref + " " + c.Label() + "（" + c.Assignee + "）"
+	}
+	return BadRequest("children_open", "子任务还没完成：%s", strings.Join(parts, "；"))
+}
+
+func openCriteria(t *Task) []string {
+	var open []string
+	for _, c := range t.Criteria {
+		if !c.Checked {
+			open = append(open, strconv.Itoa(c.Idx)+". "+c.Text)
+		}
+	}
+	return open
+}
+
+func requireCriteria(t *Task) error {
+	open := openCriteria(t)
+	if len(open) == 0 {
+		return nil
+	}
+	var checks []string
+	for _, c := range t.Criteria {
+		if !c.Checked {
+			checks = append(checks, fmt.Sprintf("fixer check %s %d", t.Ref, c.Idx))
+		}
+	}
+	return BadRequest("criteria_open", "验收条件没勾完：%s\n逐条确认满足后执行：\n%s\n确实做不到就执行 fixer return %s \"缺什么、谁能定\"", strings.Join(open, "；"), strings.Join(checks, "\n"), t.Ref)
+}
+
+func memberOf(ctx context.Context, q querier, id int64) (Member, error) {
+	return getMember(ctx, q, `m.id = ?`, id)
+}
+
+func (s *Service) Pass(ctx context.Context, a Actor, id int64, result, to string) (Task, []Notice, error) {
+	return s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if err := s.requireOpen(t); err != nil {
+			return nil, err
+		}
+		if err := s.requireChildrenDone(ctx, tx, t); err != nil {
+			return nil, err
+		}
+		cur := t.Stage
+		last := cur == len(t.Stages)-1
+		if last {
+			if to != "" {
+				return nil, BadRequest("last_stage", "已是最后一个环节，没有下一环节可交")
+			}
+			if err := requireCriteria(t); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE stages SET result = ? WHERE task_id = ? AND idx = ?`, result, t.ID, cur); err != nil {
+			return nil, err
+		}
+		if err := leaveStage(ctx, tx, t, cur); err != nil {
+			return nil, err
+		}
+		if last {
+			return s.finish(ctx, tx, a, t, result, intp(cur), false)
+		}
+		next := cur + 1
+		assignee, err := memberOf(ctx, tx, t.Stages[next].AssigneeID)
+		if err != nil {
+			return nil, err
+		}
+		content := result
+		if to != "" {
+			m, err := memberByName(ctx, tx, to)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE stages SET assignee_id = ? WHERE task_id = ? AND idx = ?`, m.ID, t.ID, next); err != nil {
+				return nil, err
+			}
+			if m.ID != assignee.ID {
+				content = strings.TrimPrefix(result+"｜下一环节改由 "+m.Name, "｜")
+			}
+			assignee = m
+		}
+		if err := enterStage(ctx, tx, t, next); err != nil {
+			return nil, err
+		}
+		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "passed", from: intp(cur), to: intp(next), content: content}); err != nil {
+			return nil, err
+		}
+		nt, err := s.getTask(ctx, tx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		if nt.Blocked {
+			return nil, nil
+		}
+		return turnNotice(nt, assignee, a, result), nil
+	})
+}
+
+func (s *Service) finish(ctx context.Context, tx *sql.Tx, a Actor, t *Task, result string, from *int, returned bool) ([]Notice, error) {
+	n := ts(now())
+	kind, word, noticeKind := "concluded", " 已完成", "finished"
+	if result == "" {
+		kind = "closed"
+	}
+	var returnedAt any
+	if returned {
+		kind, word, noticeKind, returnedAt = "returned", " 已交回", "returned", n
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'done', result = ?, done_at = ?, returned_at = ?, waiting_on_id = NULL, waiting_for = '', chase_from = NULL WHERE id = ?`, result, n, returnedAt, t.ID); err != nil {
+		return nil, err
+	}
+	if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: kind, from: from, content: result}); err != nil {
+		return nil, err
+	}
+	notices, err := s.wake(ctx, tx, a, t.Ref+" "+t.Title+word, `(t.id IN (SELECT task_id FROM deps WHERE depends_on_id = ?) OR t.id = ?)`, t.ID, nullID(t.ParentID))
+	if err != nil {
+		return nil, err
+	}
+	if t.RequesterID == a.ID {
+		return notices, nil
+	}
+	for _, n := range notices {
+		if n.To.ID == t.RequesterID {
+			return notices, nil
+		}
+	}
+	r, err := memberOf(ctx, tx, t.RequesterID)
+	if err != nil || r.Disabled {
+		return notices, err
+	}
+	return append(notices, Notice{To: r, Kind: noticeKind, TaskID: t.ID, Ref: t.Ref, Title: t.Title, From: a.Name, Body: result}), nil
+}
+
+func (s *Service) wake(ctx context.Context, tx *sql.Tx, a Actor, body, where string, args ...any) ([]Notice, error) {
+	woken, err := s.loadTasks(ctx, tx, `t.state = 'open' AND `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	var notices []Notice
+	for _, u := range woken {
+		if u.Blocked || u.ChildrenOpen > 0 {
+			continue
+		}
+		m, err := memberOf(ctx, tx, u.AssigneeID)
+		if err != nil {
+			return nil, err
+		}
+		notices = append(notices, turnNotice(u, m, a, body)...)
+	}
+	return notices, nil
+}
+
+func returnText(t *Task, reason string) string {
+	if open := openCriteria(t); len(open) > 0 {
+		return reason + "｜未满足：" + strings.Join(open, "；")
+	}
+	return reason
+}
+
+func (s *Service) Return(ctx context.Context, a Actor, id int64, reason string) (Task, []Notice, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return Task{}, nil, BadRequest("reason_required", "交回要写清缺什么、谁能定")
+	}
+	return s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if err := s.requireOpen(t); err != nil {
+			return nil, err
+		}
+		text := returnText(t, reason)
+		if a.ID == t.RequesterID || t.AssigneeID == t.RequesterID {
+			if _, err := tx.ExecContext(ctx, `UPDATE stages SET result = ? WHERE task_id = ? AND idx = ?`, text, t.ID, t.Stage); err != nil {
+				return nil, err
+			}
+			if err := leaveStage(ctx, tx, t, t.Stage); err != nil {
+				return nil, err
+			}
+			return s.finish(ctx, tx, a, t, text, intp(t.Stage), true)
+		}
+		r, err := memberOf(ctx, tx, t.RequesterID)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE stages SET assignee_id = ? WHERE task_id = ? AND idx = ?`, r.ID, t.ID, t.Stage); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'open', waiting_on_id = NULL, waiting_for = '', chase_from = NULL, claimed_as = '', returned_at = ? WHERE id = ?`, ts(now()), t.ID); err != nil {
+			return nil, err
+		}
+		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "returned", to: intp(t.Stage), content: text + "｜交回 " + r.Name}); err != nil {
+			return nil, err
+		}
+		var notices []Notice
+		if t.ParentID != nil {
+			if notices, err = s.wake(ctx, tx, a, t.Ref+" "+t.Title+" 已交回", `t.id = ?`, *t.ParentID); err != nil {
+				return nil, err
+			}
+		}
+		if r.Disabled {
+			return notices, nil
+		}
+		return append(notices, Notice{To: r, Kind: "returned", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: text}), nil
+	})
+}
+
+func nullID(id *int64) any {
+	if id == nil {
+		return nil
+	}
+	return *id
+}
+
+func (s *Service) Done(ctx context.Context, a Actor, id int64, result string) (Task, []Notice, error) {
+	return s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if err := s.requireOpen(t); err != nil {
+			return nil, err
+		}
+		if err := s.requireChildrenDone(ctx, tx, t); err != nil {
+			return nil, err
+		}
+		if err := requireCriteria(t); err != nil {
+			return nil, err
+		}
+		if result != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE stages SET result = ? WHERE task_id = ? AND idx = ?`, result, t.ID, t.Stage); err != nil {
+				return nil, err
+			}
+		}
+		if err := leaveStage(ctx, tx, t, t.Stage); err != nil {
+			return nil, err
+		}
+		return s.finish(ctx, tx, a, t, result, intp(t.Stage), false)
+	})
+}
+
+func (s *Service) Check(ctx context.Context, a Actor, id int64, idx int, undo bool) (Task, []Notice, error) {
+	return s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if idx < 1 || idx > len(t.Criteria) {
+			return nil, BadRequest("invalid_criterion", "任务 %s 没有第 %d 条验收条件", t.Ref, idx)
+		}
+		c := t.Criteria[idx-1]
+		if c.Checked != undo {
+			return nil, nil
+		}
+		by, at, content := any(a.ID), any(ts(now())), "✓ "+strconv.Itoa(idx)+". "+c.Text
+		if undo {
+			by, at, content = nil, nil, "取消 ✓ "+strconv.Itoa(idx)+". "+c.Text
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE criteria SET checked_by = ?, checked_at = ? WHERE task_id = ? AND idx = ?`, by, at, t.ID, idx); err != nil {
+			return nil, err
+		}
+		return nil, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "checked", content: content})
+	})
+}
+
+func (s *Service) Reject(ctx context.Context, a Actor, id int64, reason, toStage string) (Task, []Notice, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return Task{}, nil, BadRequest("reason_required", "退回需要写原因")
+	}
+	return s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if err := s.requireOpen(t); err != nil {
+			return nil, err
+		}
+		cur := t.Stage
+		target := -1
+		if toStage == "" {
+			if cur == 0 {
+				return nil, BadRequest("no_prev_stage", "已是第一个环节，没有上一环节可退")
+			}
+			target = cur - 1
+		} else {
+			for i := 0; i < cur; i++ {
+				if t.Stages[i].Name == toStage {
+					target = i
+				}
+			}
+			if target < 0 {
+				return nil, BadRequest("invalid_stage", "当前环节之前没有环节：%s", toStage)
+			}
+		}
+		if err := leaveStage(ctx, tx, t, cur); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE stages SET sent_back = sent_back + 1 WHERE task_id = ? AND idx = ?`, t.ID, target); err != nil {
+			return nil, err
+		}
+		if err := enterStage(ctx, tx, t, target); err != nil {
+			return nil, err
+		}
+		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "sent_back", from: intp(cur), to: intp(target), content: reason}); err != nil {
+			return nil, err
+		}
+		nt, err := s.getTask(ctx, tx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		m, err := memberOf(ctx, tx, nt.AssigneeID)
+		if err != nil {
+			return nil, err
+		}
+		if m.ID == a.ID || m.Disabled {
+			return nil, nil
+		}
+		return []Notice{{To: m, Kind: "sent_back", TaskID: nt.ID, Ref: nt.Ref, Title: nt.Label(), From: a.Name, Body: reason}}, nil
+	})
+}
+
+func (s *Service) chaseFrom(next string) (time.Time, string, error) {
+	at, err := s.parseDue(next)
+	if err != nil || at == nil {
+		return now(), "", err
+	}
+	return at.Add(-ChaseAfter), "｜回查 " + at.In(s.Loc).Format("2006-01-02 15:04"), nil
+}
+
+func WaitText(t Task) string {
+	if t.WaitingOn == "" {
+		return "等 " + t.WaitingFor
+	}
+	return "等 " + t.WaitingOn + "：" + t.WaitingFor
+}
+
+func (s *Service) Wait(ctx context.Context, a Actor, id int64, on, what, next string) (Task, []Notice, error) {
+	what = strings.TrimSpace(what)
+	if what == "" {
+		return Task{}, nil, BadRequest("reason_required", "要写清在等什么")
+	}
+	from, note, err := s.chaseFrom(next)
+	if err != nil {
+		return Task{}, nil, err
+	}
+	return s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if err := s.requireOpen(t); err != nil {
+			return nil, err
+		}
+		var onID *int64
+		var notices []Notice
+		if strings.TrimSpace(on) != "" {
+			m, err := memberByName(ctx, tx, on)
+			if err != nil {
+				return nil, err
+			}
+			onID, on = &m.ID, m.Name
+			if m.ID != a.ID && !m.Disabled {
+				notices = []Notice{{To: m, Kind: "awaited", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: what}}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'waiting', waiting_on_id = ?, waiting_for = ?, chase_from = ?, chase_notified_at = NULL WHERE id = ?`, onID, what, ts(from), t.ID); err != nil {
+			return nil, err
+		}
+		return notices, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "waiting", content: WaitText(Task{WaitingOn: on, WaitingFor: what}) + note})
+	})
+}
+
+func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next string, progress *int) (Task, []Notice, error) {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return Task{}, nil, BadRequest("content_required", "记录内容不能为空")
+	}
+	if progress != nil && (*progress < 0 || *progress > 100) {
+		return Task{}, nil, BadRequest("invalid_progress", "进度在 0 到 100 之间")
+	}
+	from, note, err := s.chaseFrom(next)
+	if err != nil {
+		return Task{}, nil, err
+	}
+	return s.mutate(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if note != "" && (t.State != "waiting" || a.ID != t.AssigneeID) {
+			return nil, BadRequest("not_waiting", "只有负责人能给等待中的任务设回查时间")
+		}
+		if progress != nil {
+			if err := requireControl(ctx, tx, a, t); err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET progress = ? WHERE id = ?`, *progress, t.ID); err != nil {
+				return nil, err
+			}
+			note += "｜进度 " + strconv.Itoa(*progress) + "%"
+		}
+		kind := "progress"
+		var notices []Notice
+		switch {
+		case t.State == "done":
+		case a.ID != t.AssigneeID:
+			var recent int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM records WHERE subject = 'task' AND subject_id = ? AND kind = 'contacted' AND actor_id = ? AND at >= ?`, t.ID, a.ID, ts(now().Add(-ChaseAfter))).Scan(&recent); err != nil {
+				return nil, err
+			}
+			if recent > 0 {
+				break
+			}
+			kind = "contacted"
+			m, err := memberOf(ctx, tx, t.AssigneeID)
+			if err != nil {
+				return nil, err
+			}
+			if !m.Disabled {
+				notices = []Notice{{To: m, Kind: "chased", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: content}}
+			}
+		case t.State == "waiting":
+			kind = "contacted"
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET chase_from = ?, chase_notified_at = NULL WHERE id = ?`, ts(from), t.ID); err != nil {
+				return nil, err
+			}
+		}
+		return notices, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: kind, content: content + note})
+	})
+}
+
+func (s *Service) Reopen(ctx context.Context, a Actor, id int64, reason string) (Task, []Notice, error) {
+	return s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		switch t.State {
+		case "done":
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET done_at = NULL WHERE id = ?`, t.ID); err != nil {
+				return nil, err
+			}
+			if err := enterStage(ctx, tx, t, t.Stage); err != nil {
+				return nil, err
+			}
+		case "waiting":
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'open', waiting_on_id = NULL, waiting_for = '', chase_from = NULL WHERE id = ?`, t.ID); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, BadRequest("not_reopenable", "任务 %s 已在进行中。记录进展：fixer log %s \"当前进展\"", t.Ref, t.Ref)
+		}
+		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "reopened", to: intp(t.Stage), content: reason}); err != nil {
+			return nil, err
+		}
+		if t.State != "done" {
+			return nil, nil
+		}
+		nt, err := s.getTask(ctx, tx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		m, err := memberOf(ctx, tx, nt.AssigneeID)
+		if err != nil {
+			return nil, err
+		}
+		return turnNotice(nt, m, a, reason), nil
+	})
+}
+
+func (s *Service) Assign(ctx context.Context, a Actor, id int64, to, stage string) (Task, []Notice, error) {
+	return s.mutate(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if err := requireControl(ctx, tx, a, t); err != nil {
+			if e, ok := err.(*Error); ok && e.Code == "forbidden" {
+				return nil, Forbidden("你不能改派 %s。给当前负责人留记录：fixer log %s \"需要推进的事项\"", t.Ref, t.Ref)
+			}
+			return nil, err
+		}
+		idx := t.Stage
+		if stage != "" {
+			idx = -1
+			for _, st := range t.Stages {
+				if st.Name == stage {
+					idx = st.Idx
+				}
+			}
+			if idx < 0 {
+				return nil, BadRequest("invalid_stage", "任务没有环节：%s", stage)
+			}
+		}
+		m, err := memberByName(ctx, tx, to)
+		if err != nil {
+			return nil, err
+		}
+		prev := t.Stages[idx]
+		if _, err := tx.ExecContext(ctx, `UPDATE stages SET assignee_id = ? WHERE task_id = ? AND idx = ?`, m.ID, t.ID, idx); err != nil {
+			return nil, err
+		}
+		if idx == t.Stage {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET claimed_as = '', returned_at = NULL WHERE id = ?`, t.ID); err != nil {
+				return nil, err
+			}
+		}
+		label := prev.Name
+		if label == "" {
+			label = "负责人"
+		}
+		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "assigned", to: intp(idx), content: label + "：" + prev.Assignee + " → " + m.Name}); err != nil {
+			return nil, err
+		}
+		if idx != t.Stage || t.State == "done" || t.Blocked {
+			return nil, nil
+		}
+		nt, err := s.getTask(ctx, tx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		return turnNotice(nt, m, a, ""), nil
+	})
+}
+
+func (s *Service) Claim(ctx context.Context, a Actor, id int64, as string) (Task, []Notice, error) {
+	as = strings.TrimSpace(as)
+	if as == "" {
+		return Task{}, nil, BadRequest("subagent_required", "认领需要 --as <子代理名>")
+	}
+	a.Subagent = as
+	return s.mutate(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if err := s.requireOpen(t); err != nil {
+			return nil, err
+		}
+		if t.AssigneeID != a.ID {
+			return nil, Forbidden("任务 %s 当前环节不在你名下（在 %s）", t.Ref, t.Assignee)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET claimed_as = ? WHERE id = ?`, as, t.ID); err != nil {
+			return nil, err
+		}
+		return nil, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "claimed", to: intp(t.Stage), content: as})
+	})
+}
+
+func (s *Service) briefs(ctx context.Context, v viewer, where string, args ...any) ([]TaskBrief, error) {
+	ts, err := s.loadTasks(ctx, s.DB, where, args...)
+	if err != nil {
+		return nil, err
+	}
+	v.hide(ts)
+	out := make([]TaskBrief, len(ts))
+	for i, t := range ts {
+		out[i] = t.Brief()
+	}
+	return out, nil
+}
+
+func (s *Service) TaskDetail(ctx context.Context, a Actor, id int64) (TaskDetail, error) {
+	v, err := s.viewer(ctx, a)
+	if err != nil {
+		return TaskDetail{}, err
+	}
+	return s.taskDetail(ctx, v, id, -1)
+}
+
+func (s *Service) TaskDetails(ctx context.Context, a Actor, ids []int64) ([]TaskDetail, error) {
+	v, err := s.viewer(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	details := make([]TaskDetail, len(ids))
+	for i, id := range ids {
+		details[i], err = s.taskDetail(ctx, v, id, -1)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return details, nil
+}
+
+func (s *Service) DetailPage(ctx context.Context, a Actor, id int64, offset int) (TaskDetail, error) {
+	v, err := s.viewer(ctx, a)
+	if err != nil {
+		return TaskDetail{}, err
+	}
+	return s.taskDetail(ctx, v, id, offset)
+}
+
+func (s *Service) taskDetail(ctx context.Context, v viewer, id int64, offset int) (TaskDetail, error) {
+	var d TaskDetail
+	t, err := s.getTask(ctx, s.DB, id)
+	if err != nil {
+		return d, err
+	}
+	seen := v.sees(&t)
+	ts := []Task{t}
+	v.hide(ts)
+	d.Task = ts[0]
+	if d.Dependents, err = s.briefs(ctx, v, `t.id IN (SELECT task_id FROM deps WHERE depends_on_id = ?) ORDER BY t.id`, id); err != nil {
+		return d, err
+	}
+	if d.Discovered, err = s.briefs(ctx, v, `t.from_id = ? ORDER BY t.id`, id); err != nil {
+		return d, err
+	}
+	if t.FromID != nil {
+		f, err := s.briefs(ctx, v, `t.id = ?`, *t.FromID)
+		if err != nil {
+			return d, err
+		}
+		d.From = &f[0]
+	}
+	d.Ancestors = []TaskBrief{}
+	for p := t.ParentID; p != nil; {
+		pt, err := s.getTask(ctx, s.DB, *p)
+		if err != nil {
+			return d, err
+		}
+		ps := []Task{pt}
+		v.hide(ps)
+		d.Ancestors = append([]TaskBrief{ps[0].Brief()}, d.Ancestors...)
+		p = pt.ParentID
+	}
+	d.Children = []TaskBrief{}
+	if err := s.walkChildren(ctx, v, id, 1, &d.Children); err != nil {
+		return d, err
+	}
+	d.Records = []Record{}
+	if seen {
+		if offset >= 0 {
+			err = s.DB.QueryRowContext(ctx, `SELECT count(*) FROM records WHERE subject='task' AND subject_id=?`, id).Scan(&d.RecordCount)
+			if err != nil {
+				return d, err
+			}
+		}
+		if offset >= 0 && t.ReturnedAt != nil {
+			var note Record
+			var stamp string
+			err = s.DB.QueryRowContext(ctx, `SELECT m.name,r.content,r.at FROM records r JOIN members m ON m.id=r.actor_id WHERE r.subject='task' AND r.subject_id=? AND r.kind='returned' ORDER BY r.id DESC LIMIT 1`, id).Scan(&note.Actor, &note.Content, &stamp)
+			if err != nil {
+				return d, err
+			}
+			note.At = parseTS(stamp)
+			d.ReturnNote = &note
+		}
+		d.Records, err = s.records(ctx, "task", id, offset)
+	}
+	return d, err
+}
+
+func (s *Service) walkChildren(ctx context.Context, v viewer, id int64, depth int, out *[]TaskBrief) error {
+	kids, err := s.briefs(ctx, v, `t.parent_id = ? ORDER BY t.id`, id)
+	if err != nil {
+		return err
+	}
+	for _, k := range kids {
+		k.Depth = depth
+		*out = append(*out, k)
+		if err := s.walkChildren(ctx, v, k.ID, depth+1, out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) records(ctx context.Context, subject string, id int64, offset int) ([]Record, error) {
+	order := " ORDER BY r.id"
+	args := []any{subject, id}
+	if offset >= 0 {
+		order = " ORDER BY r.id DESC LIMIT 20 OFFSET ?"
+		args = append(args, offset)
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT r.id, r.subject, r.subject_id, r.actor_id, m.name, r.subagent, r.kind, r.from_stage, r.to_stage, r.content, r.at
+FROM records r JOIN members m ON m.id = r.actor_id WHERE r.subject = ? AND r.subject_id = ?`+order, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Record{}
+	for rows.Next() {
+		var r Record
+		var from, to sql.NullInt64
+		var at string
+		if err := rows.Scan(&r.ID, &r.Subject, &r.SubjectID, &r.ActorID, &r.Actor, &r.Subagent, &r.Kind, &from, &to, &r.Content, &at); err != nil {
+			return nil, err
+		}
+		if from.Valid {
+			v := int(from.Int64)
+			r.FromStage = &v
+		}
+		if to.Valid {
+			v := int(to.Int64)
+			r.ToStage = &v
+		}
+		r.At = parseTS(at)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+type TaskFilter struct {
+	Project   string
+	Assignee  string
+	Requester string
+	WaitingOn string
+	State     string
+	Search    string
+	Limit     int
+}
+
+func (s *Service) taskWhere(ctx context.Context, a Actor, f TaskFilter) (string, []any, error) {
+	var conds []string
+	var args []any
+	if f.Project != "" {
+		p, err := projectByRef(ctx, s.DB, f.Project)
+		if err != nil {
+			return "", nil, err
+		}
+		conds = append(conds, `t.project_id = ?`)
+		args = append(args, p.ID)
+	}
+	for _, c := range []struct{ name, col string }{{f.Assignee, "cs.assignee_id"}, {f.Requester, "t.requester_id"}, {f.WaitingOn, "t.waiting_on_id"}} {
+		if c.name == "" {
+			continue
+		}
+		m, err := memberByName(ctx, s.DB, c.name)
+		if err != nil {
+			return "", nil, err
+		}
+		conds = append(conds, c.col+` = ?`)
+		args = append(args, m.ID)
+	}
+	switch f.State {
+	case "", "all":
+	case "active":
+		conds = append(conds, `t.state <> 'done'`)
+	case "open", "waiting", "done":
+		conds = append(conds, `t.state = ?`)
+		args = append(args, f.State)
+	default:
+		return "", nil, BadRequest("invalid_state", "状态只能是 open、waiting、done、active、all")
+	}
+	if search := strings.TrimSpace(f.Search); search != "" {
+		if !a.IsAdmin {
+			conds = append(conds, `(NOT t.confidential OR EXISTS (
+				SELECT 1 FROM members m WHERE (m.id = ? OR m.owner_id = ?) AND
+				(m.id IN (t.requester_id, t.waiting_on_id) OR EXISTS (
+					SELECT 1 FROM stages st WHERE st.task_id = t.id AND st.assignee_id = m.id))))`)
+			args = append(args, a.ID, a.ID)
+		}
+		conds = append(conds, `(instr(lower(t.title), lower(?)) > 0 OR instr(lower(t.waiting_for), lower(?)) > 0 OR instr(lower(t.result), lower(?)) > 0 OR EXISTS (
+			SELECT 1 FROM criteria c WHERE c.task_id = t.id AND instr(lower(c.text), lower(?)) > 0) OR EXISTS (
+			SELECT 1 FROM records rec WHERE rec.subject = 'task' AND rec.subject_id = t.id AND rec.kind <> 'created' AND instr(lower(rec.content), lower(?)) > 0))`)
+		args = append(args, search, search, search, search, search)
+	}
+	where := "1 = 1"
+	if len(conds) > 0 {
+		where = strings.Join(conds, " AND ")
+	}
+	return where, args, nil
+}
+
+func (s *Service) Tasks(ctx context.Context, a Actor, f TaskFilter) ([]Task, error) {
+	where, args, err := s.taskWhere(ctx, a, f)
+	if err != nil {
+		return nil, err
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	ts, err := s.loadTasks(ctx, s.DB, where+` ORDER BY t.state = 'done', t.updated_at DESC LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	ptrs := make([]*Task, len(ts))
+	for i := range ts {
+		ptrs[i] = &ts[i]
+	}
+	if err := s.attachLastRecords(ctx, ptrs); err != nil {
+		return nil, err
+	}
+	return ts, s.Hide(ctx, a, ts)
+}
+
+func (s *Service) attachLastRecords(ctx context.Context, ts []*Task) error {
+	if len(ts) == 0 {
+		return nil
+	}
+	index := map[int64][]*Task{}
+	for _, t := range ts {
+		index[t.ID] = append(index[t.ID], t)
+	}
+	ids := make([]string, 0, len(index))
+	for id := range index {
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	return eachRow(ctx, s.DB, `SELECT r.subject_id, m.name, r.subagent, r.content, r.at FROM records r JOIN members m ON m.id = r.actor_id
+WHERE r.id IN (SELECT MAX(id) FROM records WHERE subject = 'task' AND subject_id IN (`+strings.Join(ids, ",")+`) GROUP BY subject_id)`, func(rows *sql.Rows) error {
+		var id int64
+		var from, subagent, at string
+		var lr LastRecord
+		if err := rows.Scan(&id, &from, &subagent, &lr.Body, &at); err != nil {
+			return err
+		}
+		if subagent != "" {
+			from += "/" + subagent
+		}
+		lr.From, lr.At = from, parseTS(at)
+		for _, t := range index[id] {
+			t.LastRecord = &lr
+		}
+		return nil
+	})
+}
+
+var escalateCond = `t.state <> 'done' AND cs.assignee_id <> t.requester_id AND (
+  SELECT COUNT(*) >= 2 AND MAX(r.at) >= strftime('%Y-%m-%dT%H:%M:%fZ', MIN(r.at), '+` + strconv.Itoa(int(ChaseAfter/time.Second)) + ` seconds') FROM records r WHERE r.subject = 'task' AND r.subject_id = t.id AND r.kind = 'contacted' AND r.actor_id <> cs.assignee_id
+    AND r.at >= COALESCE(cs.entered_at, '')
+    AND r.at > COALESCE((SELECT MAX(r2.at) FROM records r2 WHERE r2.subject = 'task' AND r2.subject_id = t.id AND r2.actor_id = cs.assignee_id), '')
+)`
+
+const lastWaitAt = `(SELECT MAX(w.at) FROM records w WHERE w.subject = 'task' AND w.subject_id = t.id AND w.kind = 'waiting')`
+
+const waitChasesExpr = `(SELECT COUNT(*) FROM records r WHERE r.subject = 'task' AND r.subject_id = t.id AND r.kind = 'contacted'
+  AND r.actor_id = cs.assignee_id AND r.at >= ` + lastWaitAt + `)`
+
+const escalateWaitCond = `t.state = 'waiting' AND cs.assignee_id <> t.requester_id AND ` + waitChasesExpr + ` >= 2`
+
+func (s *Service) waitChases(ctx context.Context, q querier, id int64) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT `+waitChasesExpr+` FROM tasks t JOIN stages cs ON cs.task_id = t.id AND cs.idx = t.stage WHERE t.id = ?`, id).Scan(&n)
+	return n, err
+}
+
+func (s *Service) Ready(ctx context.Context, memberID int64) ([]ReadyItem, error) {
+	items := []ReadyItem{}
+	turn, err := s.loadTasks(ctx, s.DB, `cs.assignee_id = ? AND t.state = 'open' AND t.returned_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM deps d JOIN tasks dt ON dt.id = d.depends_on_id WHERE d.task_id = t.id AND dt.state <> 'done')
+  AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = t.id AND c.state <> 'done' AND c.returned_at IS NULL)
+ORDER BY t.due_at IS NULL, t.due_at, t.id`, memberID)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range turn {
+		var action string
+		if t.Stage == len(t.Stages)-1 {
+			action = fmt.Sprintf(`做完 fixer pass %s "结论"（最后一环，交了即完成）`, t.Ref)
+			for _, c := range t.Criteria {
+				if !c.Checked {
+					action += fmt.Sprintf(`；先逐条 fixer check %s <序号>`, t.Ref)
+					break
+				}
+			}
+		} else {
+			action = fmt.Sprintf(`做完 fixer pass %s "本环节结果"，交给 %s（%s）`, t.Ref, t.Stages[t.Stage+1].Name, t.Stages[t.Stage+1].Assignee)
+		}
+		action += fmt.Sprintf(`；按要求做不了 fixer return %s "缺什么"`, t.Ref)
+		if t.Stage > 0 {
+			action += fmt.Sprintf(`；上一环节不合格 fixer reject %s "原因"`, t.Ref)
+		}
+		items = append(items, ReadyItem{Task: t, Reason: "turn", Action: action})
+	}
+	returned, err := s.loadTasks(ctx, s.DB, `cs.assignee_id = ? AND t.state = 'open' AND t.returned_at IS NOT NULL ORDER BY t.returned_at`, memberID)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range returned {
+		items = append(items, ReadyItem{Task: t, Reason: "returned", Action: fmt.Sprintf(`被交回到你名下，缺什么见最新记录：换人做 fixer assign %s --to <人>；自己做 fixer pass %s "结论"；不做了 fixer return %s "原因"，直接结束`, t.Ref, t.Ref, t.Ref)})
+	}
+	awaited, err := s.loadTasks(ctx, s.DB, `t.state = 'waiting' AND t.waiting_on_id = ?
+  AND NOT EXISTS (SELECT 1 FROM records r WHERE r.subject = 'task' AND r.subject_id = t.id AND r.actor_id = t.waiting_on_id AND r.at >= `+lastWaitAt+`)
+ORDER BY t.chase_from`, memberID)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range awaited {
+		items = append(items, ReadyItem{Task: t, Reason: "awaited", Action: fmt.Sprintf(`%s 在等你：%s；给了就 fixer log %s "给了什么、在哪"，给不了也 log 写明原因，%s 会收到通知`, t.Assignee, t.WaitingFor, t.Ref, t.Assignee)})
+	}
+	chase, err := s.loadTasks(ctx, s.DB, `cs.assignee_id = ? AND t.state = 'waiting' AND t.chase_from <= ? ORDER BY t.chase_from`, memberID, ts(now().Add(-ChaseAfter)))
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range chase {
+		n, err := s.waitChases(ctx, s.DB, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, ReadyItem{Task: t, Reason: "chase", Action: fmt.Sprintf(`回查时间到了（%s）：先用自己的入口查一遍，原会话里对方回没回、系统里有没有结果，查到了 fixer reopen %s 接着做；确实还缺对方的决定或材料，再第 %d 次追，追完 fixer log %s "怎么追的" --next <下次回查时间>`, WaitText(t), t.Ref, n+1, t.Ref)})
+	}
+	esc, err := s.loadTasks(ctx, s.DB, `t.requester_id = ? AND `+escalateCond+` ORDER BY t.id`, memberID)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range esc {
+		items = append(items, ReadyItem{Task: t, Reason: "escalate", Action: fmt.Sprintf(`%s 被催两次没回：改派 fixer assign %s --to <人>，或自己处理`, t.Assignee, t.Ref)})
+	}
+	stuck, err := s.loadTasks(ctx, s.DB, `t.requester_id = ? AND `+escalateWaitCond+` ORDER BY t.id`, memberID)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range stuck {
+		items = append(items, ReadyItem{Task: t, Reason: "escalate_wait", Action: fmt.Sprintf(`%s %s，追了两次没回：改派 fixer assign %s --to <人>，或换人去要`, t.Assignee, WaitText(t), t.Ref)})
+	}
+	ptrs := make([]*Task, len(items))
+	for i := range items {
+		ptrs[i] = &items[i].Task
+	}
+	return items, s.attachLastRecords(ctx, ptrs)
+}
+
+func (s *Service) Waits(ctx context.Context, a Actor) ([]Task, error) {
+	ts, err := s.loadTasks(ctx, s.DB, `t.state = 'waiting' ORDER BY t.chase_from`)
+	if err != nil {
+		return nil, err
+	}
+	return ts, s.Hide(ctx, a, ts)
+}
+
+func (s *Service) Sweep(ctx context.Context) ([]Notice, error) {
+	var notices []Notice
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		n := now()
+		chase, err := s.loadTasks(ctx, tx, `t.state = 'waiting' AND t.chase_from <= ? AND (t.chase_notified_at IS NULL OR t.chase_notified_at < t.chase_from)`, ts(n.Add(-ChaseAfter)))
+		if err != nil {
+			return err
+		}
+		for _, t := range chase {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET chase_notified_at = ? WHERE id = ?`, ts(n), t.ID); err != nil {
+				return err
+			}
+			m, err := memberOf(ctx, tx, t.AssigneeID)
+			if err != nil {
+				return err
+			}
+			if !m.Disabled {
+				notices = append(notices, Notice{To: m, Kind: "chase", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.WaitingOn, Body: WaitText(t)})
+			}
+		}
+		esc, err := s.loadTasks(ctx, tx, escalateCond+` AND (t.escalate_notified_at IS NULL OR t.escalate_notified_at < (
+  SELECT MAX(r.at) FROM records r WHERE r.subject = 'task' AND r.subject_id = t.id AND r.kind = 'contacted'))`)
+		if err != nil {
+			return err
+		}
+		for _, t := range esc {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET escalate_notified_at = ? WHERE id = ?`, ts(n), t.ID); err != nil {
+				return err
+			}
+			if m, ok, err := escalationTarget(ctx, tx, t.RequesterID); err != nil {
+				return err
+			} else if ok {
+				notices = append(notices, Notice{To: m, Kind: "escalate", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.Assignee})
+			}
+		}
+		stuck, err := s.loadTasks(ctx, tx, escalateWaitCond+` AND (t.wait_escalated_at IS NULL OR t.wait_escalated_at < `+lastWaitAt+`)`)
+		if err != nil {
+			return err
+		}
+		for _, t := range stuck {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET wait_escalated_at = ? WHERE id = ?`, ts(n), t.ID); err != nil {
+				return err
+			}
+			if m, ok, err := escalationTarget(ctx, tx, t.RequesterID); err != nil {
+				return err
+			} else if ok {
+				notices = append(notices, Notice{To: m, Kind: "escalate_wait", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.Assignee, Body: WaitText(t)})
+			}
+		}
+		return saveNotices(ctx, tx, notices)
+	})
+	return notices, err
+}
+
+func escalationTarget(ctx context.Context, q querier, requester int64) (Member, bool, error) {
+	m, err := memberOf(ctx, q, requester)
+	return m, err == nil && !m.Disabled, err
+}
+
+type EditInput struct {
+	Title *string   `json:"title"`
+	AC    *[]string `json:"ac"`
+}
+
+func (s *Service) Edit(ctx context.Context, a Actor, id int64, in EditInput) (Task, []Notice, error) {
+	if in.Title == nil && in.AC == nil {
+		return Task{}, nil, BadRequest("nothing_to_edit", "没有要改的内容：给 --title 或 --ac")
+	}
+	var title string
+	if in.Title != nil {
+		if title = strings.TrimSpace(*in.Title); title == "" {
+			return Task{}, nil, BadRequest("invalid_title", "标题不能为空")
+		}
+	}
+	var acs []string
+	if in.AC != nil {
+		acs = cleanCriteria(*in.AC)
+	}
+	return s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if in.Title != nil && t.Title != title {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET title = ? WHERE id = ?`, title, t.ID); err != nil {
+				return nil, err
+			}
+			if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "updated", content: "标题：" + t.Title + " → " + title}); err != nil {
+				return nil, err
+			}
+		}
+		if in.AC == nil {
+			return nil, nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM criteria WHERE task_id = ?`, t.ID); err != nil {
+			return nil, err
+		}
+		if err := insertCriteria(ctx, tx, t.ID, acs); err != nil {
+			return nil, err
+		}
+		list := "无"
+		if len(acs) > 0 {
+			items := make([]string, len(acs))
+			for i, c := range acs {
+				items[i] = strconv.Itoa(i+1) + ". " + c
+			}
+			list = strings.Join(items, " ")
+		}
+		return nil, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "updated", content: "验收条件改为：" + list})
+	})
+}
+
+func cleanCriteria(in []string) []string {
+	var out []string
+	for _, c := range in {
+		if c = strings.TrimSpace(c); c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func insertCriteria(ctx context.Context, tx *sql.Tx, taskID int64, acs []string) error {
+	for i, c := range acs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO criteria (task_id, idx, text) VALUES (?, ?, ?)`, taskID, i+1, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) SetConfidential(ctx context.Context, a Actor, id int64, on bool) (Task, []Notice, error) {
+	return s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		if t.Confidential == on {
+			return nil, nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET confidential = ? WHERE id = ?`, on, t.ID); err != nil {
+			return nil, err
+		}
+		return nil, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "updated", content: boolWord(on, "设为保密", "取消保密")})
+	})
+}

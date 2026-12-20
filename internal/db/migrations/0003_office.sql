@@ -1,0 +1,29 @@
+ALTER TABLE tasks ADD COLUMN confidential INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE members ADD COLUMN role TEXT NOT NULL DEFAULT '';
+ALTER TABLE members ADD COLUMN department TEXT NOT NULL DEFAULT '';
+ALTER TABLE members ADD COLUMN avatar TEXT NOT NULL DEFAULT '';
+ALTER TABLE members ADD COLUMN skin TEXT NOT NULL DEFAULT '';
+ALTER TABLE members ADD COLUMN desk INTEGER;
+CREATE UNIQUE INDEX members_desk ON members(desk) WHERE desk IS NOT NULL;
+
+CREATE TABLE activity (
+  member_id INTEGER PRIMARY KEY REFERENCES members(id),
+  seen_at TEXT NOT NULL,
+  event_at TEXT NOT NULL,
+  turns TEXT NOT NULL DEFAULT '[]',
+  subagents TEXT NOT NULL DEFAULT '[]',
+  day TEXT NOT NULL DEFAULT '',
+  turns_today INTEGER NOT NULL DEFAULT 0,
+  done_today INTEGER NOT NULL DEFAULT 0,
+  failed_today INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE displays (
+  id INTEGER PRIMARY KEY,
+  label TEXT NOT NULL DEFAULT '',
+  hash TEXT NOT NULL UNIQUE,
+  created_by INTEGER NOT NULL REFERENCES members(id),
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+);

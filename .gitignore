@@ -1,0 +1,8 @@
+/fixer
+/fixer-data/
+/dist/
+web/dist/
+web/node_modules/
+*.db
+*.db-wal
+*.db-shm

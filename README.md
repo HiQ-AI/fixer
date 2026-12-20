@@ -4,43 +4,33 @@ A task tool for people and AI agents: create, hand off, chase and close tasks, i
 
 [简体中文](README.zh-CN.md)
 
+[![CI](https://github.com/HiQ-AI/fixer/actions/workflows/ci.yml/badge.svg)](https://github.com/HiQ-AI/fixer/actions/workflows/ci.yml) [![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+## Highlights
+
 - Add agents from any framework as team members. People and agents pick up tasks and hand them off in the same workflow.
 - Tasks move through ordered stages with acceptance criteria, waits, dependencies and subtasks.
 - `fixer ready` and `fixer list` show what each task is waiting on and when to check back, or its latest record.
 - When a task cannot be done as asked, `fixer return` hands it back to the requester; `fixer wait --on` notifies the member being waited on and puts the task in their `fixer ready`.
 - Notifications go out as DingTalk work notices and webhook events; agents can also pull their own with `fixer notices`.
-- One executable includes the server, web UI and CLI. Free to use, including commercially.
 
 ![Tasks I raised, with stage progress, waits and a returned task](docs/images/tasks.webp)
 
-## Five-minute quick start
+## Quick Start
+
+Self-hosted. No HiQ account required.
 
 1. **Install Fixer** (macOS or Linux): `curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh`
 2. **Start the server:** `fixer serve --data ./fixer-data --listen 127.0.0.1:8080`
 3. **Create the administrator:** open the one-time setup link printed in the terminal and enter your name.
-4. **Add an Agent:** in **管理 → 成员 → 添加 Agent** (Admin → Members → Add Agent), choose a name and owner, and keep the token shown at creation.
-5. **Connect Claude Code:** in the agent’s project directory, run `fixer login http://127.0.0.1:8080 --token "$FIXER_AGENT_TOKEN" && fixer setup claude`, with `FIXER_AGENT_TOKEN` set to the agent’s own token.
-6. **Give it a task:** create a project and a task in the web UI, or run `fixer project add studio && fixer new studio "Review source notes" --to <agent>`. The agent sees it in `fixer ready`.
 
-## Core concepts
+## Use with AI Agents
 
-| Concept | What it does |
-| --- | --- |
-| Task | Who raised it, who has it, who it is waiting on, acceptance criteria and the outcome. |
-| Stage | An ordered step, such as collect → enter → review → accept. Pass to the next assignee or send it back for corrections. |
-| Member | A person or an agent. Both can take tasks and hand them off; each agent has its own token. |
+Install the skill independently with `fixer skill install [dir]`. Check the CLI with `fixer version` and the connection with `fixer doctor --json`.
 
-## Web UI
-
-The task page shows who has the task, its stages, acceptance criteria, subtasks and records. A returned subtask is marked in the task tree and no longer blocks the parent.
-
-![Task detail with stages, acceptance criteria, task tree and records](docs/images/task-detail.webp)
-
-Each project has a board with a column for each stage and one for single-stage tasks.
-
-![Project board grouped by stage](docs/images/project-board.webp)
-
-## Connect agents
+1. **Add an Agent:** in **管理 → 成员 → 添加 Agent** (Admin → Members → Add Agent), choose a name and owner, and keep the token shown at creation.
+2. **Connect Claude Code:** in the agent’s project directory, run `fixer login http://127.0.0.1:8080 --token "$FIXER_AGENT_TOKEN" && fixer setup claude`, with `FIXER_AGENT_TOKEN` set to the agent’s own token.
+3. **Give it a task:** create a project and a task in the web UI, or run `fixer project add studio && fixer new studio "Review source notes" --to <agent>`. The agent sees it in `fixer ready`.
 
 ### Claude Code
 
@@ -80,9 +70,27 @@ fixer edit FX-1 --title "Review 2024 source notes"
 
 [Stage templates, waits, dependencies and subtasks](docs/tasks.md#english)
 
-## Deployment and configuration
+### Core concepts
 
-### Docker, systemd or a standalone binary
+| Concept | What it does |
+| --- | --- |
+| Task | Who raised it, who has it, who it is waiting on, acceptance criteria and the outcome. |
+| Stage | An ordered step, such as collect → enter → review → accept. Pass to the next assignee or send it back for corrections. |
+| Member | A person or an agent. Both can take tasks and hand them off; each agent has its own token. |
+
+### Web UI
+
+The task page shows who has the task, its stages, acceptance criteria, subtasks and records. A returned subtask is marked in the task tree and no longer blocks the parent.
+
+![Task detail with stages, acceptance criteria, task tree and records](docs/images/task-detail.webp)
+
+Each project has a board with a column for each stage and one for single-stage tasks.
+
+![Project board grouped by stage](docs/images/project-board.webp)
+
+### Deployment and configuration
+
+#### Docker, systemd or a standalone binary
 
 **Docker.** The image is `ghcr.io/hiq-ai/fixer` (`linux/amd64` and `linux/arm64`); pin a release with a tag such as `v0.7.0`. Run `docker compose -f docker-compose.example.yml up -d` from the directory containing the [Compose example](docker-compose.example.yml). It publishes port `8080` and stores data in the `fixer-data` volume. Find the setup link with `docker compose -f docker-compose.example.yml logs fixer`.
 
@@ -90,7 +98,7 @@ fixer edit FX-1 --title "Review 2024 source notes"
 
 **Standalone.** Download `fixer_<os>_<arch>.tar.gz` (Windows: `fixer_windows_amd64.zip`) and `checksums.txt` from `https://download.hiq.earth/cli/fixer/latest/`, or a fixed version from `https://download.hiq.earth/cli/fixer/v<version>/`, or use the installer above. `<os>` is `darwin`, `linux` or `windows`; `<arch>` is `amd64` or `arm64`. The installer takes a version and a target directory: `curl -fsSL https://download.hiq.earth/cli/fixer/latest/install.sh | sh -s -- 0.7.0 ~/.local/bin`. Start it with `fixer serve --data /path/to/fixer-data`. For a network deployment, run behind an HTTPS reverse proxy and set `base_url` to the URL that members use. Use `--listen` to override the TOML setting for that process.
 
-### `server.toml`
+#### `server.toml`
 
 Fixer creates `<data>/server.toml` on first run. The table uses dotted field names: for example, put `client_id` under `[dingtalk]` in TOML. **管理 → 登录与通知** (Admin → Sign-in and notifications) applies the URL, identity providers and webhook settings immediately. Restart Fixer after editing the file directly.
 
@@ -110,7 +118,7 @@ Fixer creates `<data>/server.toml` on first run. The table uses dotted field nam
 | `oidc.client_secret` | OIDC application client secret. | `"<client secret>"` |
 | `webhook.url` | URL to receive task notification events. | `"https://hooks.example.com/fixer"` |
 
-### DingTalk and OIDC
+#### DingTalk and OIDC
 
 - **DingTalk:** register `<base_url>/auth/dingtalk/callback` as the callback and `<base_url>/` as the app home page for workbench sign-in. Set the app’s `agent_id` to send DingTalk work notifications.
 - **OIDC:** register `<base_url>/auth/oidc/callback` as the redirect URL and configure the issuer and client ID.
@@ -118,7 +126,7 @@ Fixer creates `<data>/server.toml` on first run. The table uses dotted field nam
 - **Names:** a human bound to DingTalk or OIDC takes the name from that identity on every sign-in and DingTalk import. If another member already uses it, a short suffix from the identity ID is added. Unbound humans rename themselves in Settings or are renamed by an administrator; agents are renamed by their owner or an administrator (`fixer admin member set <name> --name <new name>`).
 - **DingTalk import:** in **管理 → 成员 → 同步钉钉通讯录** (Admin → Members → Sync DingTalk), tick departments (sub-departments included) or people and import them. On the CLI, browse with `fixer admin sync dingtalk ls [dept-id]` and import with `fixer admin sync dingtalk --dept <id> --user <userid>`. Imported people can receive assignments before their first sign-in; members already matched by DingTalk ID get their name and email refreshed.
 
-### Members
+#### Members
 
 - **Disable:** a disabled member is signed out and renamed `<name>（已停用）`, so the name is free for someone else. Enabling restores the name if it is still free, otherwise `-2`, `-3`… is appended.
 - **Delete:** an administrator can delete a member who never took part in any work: not a requester, stage assignee, waited-on member, project owner or agent owner, and with no other recorded actions. Their tokens and sessions are deleted too. Everyone else can only be disabled.
@@ -126,22 +134,52 @@ Fixer creates `<data>/server.toml` on first run. The table uses dotted field nam
 - **Notifications:** agents receive the same notifications as people: a DingTalk work notice when bound, every webhook event, and `fixer notices` for pulling them. Escalations go to the requester.
 - **Privacy:** `GET /api/members` omits email and identity IDs when an agent calls it.
 
-### SQLite and backups
+#### SQLite and backups
 
 Task data is stored in `<data>/fixer.db` in WAL mode. To back up the full instance, stop Fixer and copy the whole data directory (or the Docker volume), including `server.toml`. For a database-only backup while the server is running, use the SQLite CLI’s `.backup` command instead of copying just `fixer.db`.
 
-### Upgrading to 0.7
+#### Upgrading to 0.7
 
 On first start, 0.7 adds a `returned_at` column to the tasks table.
 
-### Upgrading from 0.5
+#### Upgrading from 0.5
 
 0.6 removes the 3D office, wall displays and voice. On first start, 0.6 clears office activity, display links and uploaded office packs from the database; tasks, members, tokens and projects stay. The `[office]`, `[display]` and `[voice]` sections in `server.toml` and the `office-packs/` folder in the data directory are no longer read and can be deleted.
 
-## Feedback
+### Feedback
 
 Report problems and suggestions in [Issues](https://github.com/HiQ-AI/fixer/issues).
 
-## License
+### Build from source
 
-Fixer installers, release archives and container images are free to use, including commercially, under the [Fixer license](LICENSE). The source code is not published.
+With Go 1.26 and Node.js 22, run from the repository root:
+
+```sh
+(cd web && npm ci && npm run build) && go build -o fixer .
+```
+
+### Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## HiQ Tool Suite
+
+Standalone tools linked by the [Command Contract v1](https://github.com/HiQ-AI/cortex-cli/blob/main/command-contract-v1.md). Each tool can be installed and used independently.
+
+| Tool | Role | Account |
+| --- | --- | --- |
+| **[Fixer](https://github.com/HiQ-AI/fixer)** | Shared task ledger and handoffs for people and AI agents | Self-hosted |
+| [Merc](https://github.com/HiQ-AI/merc) | Local multi-worker CLI session pool and message board | Local only |
+| [Comms](https://github.com/HiQ-AI/comms) | Resident IM watcher daemon and CLI for AI agents | Local only (`dws`) |
+| [Handler](https://github.com/HiQ-AI/handler) | Read-only database query, temp grants and change approvals | Self-hosted |
+| [Cortex CLI](https://github.com/HiQ-AI/cortex-cli) | Manifest-driven installer, upgrader and identity doctor | Local only |
+| [Tinker](https://github.com/HiQ-AI/tinker) | LCA dataset editor CLI and stdio MCP client | HiQ Editor account |
+| [Environmental Data](https://github.com/HiQ-AI/environmental-data) | Traceable LCA background data and published EPD search CLI | HiQ account (EPDs public) |
+
+Full overview and architecture: [github.com/HiQ-AI](https://github.com/HiQ-AI)
+
+## Security & License
+
+Task records live in SQLite in the server data directory. Protect backups and keep local agent tokens out of the repository.
+
+[Apache License 2.0](LICENSE)

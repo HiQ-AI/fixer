@@ -1,0 +1,1 @@
+ALTER TABLE displays ADD COLUMN host_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL;
