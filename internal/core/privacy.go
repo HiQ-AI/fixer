@@ -6,18 +6,19 @@ import (
 )
 
 const HiddenTitle = "保密任务"
+const HiddenNoticeTitle = "保密任务（请登录查看）"
 
 type viewer struct {
 	a      Actor
 	owners map[int64]int64
 }
 
-func (s *Service) viewer(ctx context.Context, a Actor) (viewer, error) {
+func viewerFrom(ctx context.Context, q querier, a Actor) (viewer, error) {
 	v := viewer{a: a, owners: map[int64]int64{}}
 	if a.IsAdmin {
 		return v, nil
 	}
-	err := eachRow(ctx, s.DB, `SELECT id, owner_id FROM members WHERE owner_id IS NOT NULL`, func(rows *sql.Rows) error {
+	err := eachRow(ctx, q, `SELECT id, owner_id FROM members WHERE owner_id IS NOT NULL`, func(rows *sql.Rows) error {
 		var id, owner int64
 		if err := rows.Scan(&id, &owner); err != nil {
 			return err
@@ -26,6 +27,10 @@ func (s *Service) viewer(ctx context.Context, a Actor) (viewer, error) {
 		return nil
 	})
 	return v, err
+}
+
+func (s *Service) viewer(ctx context.Context, a Actor) (viewer, error) {
+	return viewerFrom(ctx, s.DB, a)
 }
 
 func (v viewer) sees(t *Task) bool {

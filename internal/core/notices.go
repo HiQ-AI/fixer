@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"database/sql"
+	"strconv"
+	"strings"
 )
 
 func saveNotices(ctx context.Context, tx *sql.Tx, notices []Notice) error {
@@ -37,22 +39,74 @@ func (s *Service) RecentNotices(ctx context.Context, a Actor, offset int) (Notic
 	return s.noticeRows(ctx, a, page, ` ORDER BY n.id DESC LIMIT ? OFFSET ?`, 20, offset)
 }
 func (s *Service) noticeRows(ctx context.Context, a Actor, page NoticePage, order string, first, second any) (NoticePage, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT n.id, n.kind, n.task_id, t.title, n.from_name, n.body, n.at
+	v, err := s.viewer(ctx, a)
+	if err != nil {
+		return page, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT n.id, n.kind, n.task_id, t.title, t.confidential, t.requester_id, t.waiting_on_id, n.from_name, n.body, n.at
 FROM notices n JOIN tasks t ON t.id = n.task_id WHERE n.member_id = ?`+order, a.ID, first, second)
 	if err != nil {
 		return page, err
 	}
 	defer rows.Close()
+	type meta struct {
+		idx  int
+		task Task
+	}
+	var conf []meta
+	confIDs := map[int64]struct{}{}
 	for rows.Next() {
 		var n Notice
 		var at string
-		if err := rows.Scan(&n.ID, &n.Kind, &n.TaskID, &n.Title, &n.From, &n.Body, &at); err != nil {
+		var confidential bool
+		var requesterID int64
+		var waitingOn sql.NullInt64
+		if err := rows.Scan(&n.ID, &n.Kind, &n.TaskID, &n.Title, &confidential, &requesterID, &waitingOn, &n.From, &n.Body, &at); err != nil {
 			return page, err
 		}
 		n.Ref = s.Ref(n.TaskID)
 		n.At = parseTS(at)
+		n.Confidential = confidential
+		idx := len(page.Items)
 		page.Items = append(page.Items, n)
 		page.Cursor = n.ID
+		if confidential && !a.IsAdmin {
+			t := Task{ID: n.TaskID, Confidential: true, RequesterID: requesterID}
+			if waitingOn.Valid {
+				id := waitingOn.Int64
+				t.WaitingOnID = &id
+			}
+			conf = append(conf, meta{idx: idx, task: t})
+			confIDs[n.TaskID] = struct{}{}
+		}
 	}
-	return page, rows.Err()
+	if err := rows.Err(); err != nil {
+		return page, err
+	}
+	if len(conf) == 0 {
+		return page, nil
+	}
+	ids := make([]string, 0, len(confIDs))
+	for id := range confIDs {
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	assignees := map[int64][]Stage{}
+	if err := eachRow(ctx, s.DB, `SELECT task_id, assignee_id FROM stages WHERE task_id IN (`+strings.Join(ids, ",")+`)`, func(r *sql.Rows) error {
+		var taskID, assigneeID int64
+		if err := r.Scan(&taskID, &assigneeID); err != nil {
+			return err
+		}
+		assignees[taskID] = append(assignees[taskID], Stage{AssigneeID: assigneeID})
+		return nil
+	}); err != nil {
+		return page, err
+	}
+	for _, c := range conf {
+		c.task.Stages = assignees[c.task.ID]
+		if !v.sees(&c.task) {
+			page.Items[c.idx].Title = HiddenNoticeTitle
+			page.Items[c.idx].Body = ""
+		}
+	}
+	return page, nil
 }

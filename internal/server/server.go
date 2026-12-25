@@ -214,6 +214,14 @@ func readJSON(r *http.Request, v any) error {
 	return nil
 }
 
+func safeNotice(n core.Notice) core.Notice {
+	if n.Confidential {
+		n.Title = core.HiddenNoticeTitle
+		n.Body = ""
+	}
+	return n
+}
+
 func (s *Server) notify(notices []core.Notice) {
 	if len(notices) == 0 {
 		return
@@ -225,6 +233,7 @@ func (s *Server) notify(notices []core.Notice) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		for _, n := range notices {
+			n = safeNotice(n)
 			link := base + "/tasks/" + n.Ref
 			title := noticeTitle(n)
 			if dt != nil && cfg.DingTalk.AgentID != 0 && n.To.DingTalkUserID != "" {

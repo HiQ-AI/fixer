@@ -51,3 +51,28 @@ func TestDoctorWithoutLogin(t *testing.T) {
 		t.Fatal(report)
 	}
 }
+
+func TestHookStopActiveSkipsLoop(t *testing.T) {
+	in := filepath.Join(t.TempDir(), "in.json")
+	if err := os.WriteFile(in, []byte(`{"stop_hook_active":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	old := os.Stdin
+	os.Stdin = f
+	defer func() { os.Stdin = old }()
+
+	var out bytes.Buffer
+	cmd := (&app{out: &out}).root()
+	cmd.SetArgs([]string{"hook", "stop", "--config", filepath.Join(t.TempDir(), "missing.toml")})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("stop_hook_active=true should return nil without reading config: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("expected empty stdout, got %q", out.String())
+	}
+}
