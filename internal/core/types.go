@@ -150,6 +150,7 @@ type Task struct {
 	WaitingFor       string      `json:"waiting_for,omitempty"`
 	ChaseFrom        *time.Time  `json:"-"`
 	ChaseAt          *time.Time  `json:"chase_at,omitempty"`
+	NextCheckAt      *time.Time  `json:"next_check_at,omitempty"`
 	ClaimedAs        string      `json:"claimed_as,omitempty"`
 	DueAt            *time.Time  `json:"due_at,omitempty"`
 	Result           string      `json:"result"`

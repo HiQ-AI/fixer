@@ -505,10 +505,11 @@ func (s *Server) wait(r *http.Request, a core.Actor, id int64) (core.Task, []cor
 
 func (s *Server) log(r *http.Request, a core.Actor, id int64) (core.Task, []core.Notice, error) {
 	var in struct {
-		Content  string  `json:"content"`
-		Due      *string `json:"due"`
-		Next     string  `json:"next"`
-		Progress *int    `json:"progress"`
+		Content     string  `json:"content"`
+		Due         *string `json:"due"`
+		Next        string  `json:"next"`
+		NextCheckAt string  `json:"next_check_at"`
+		Progress    *int    `json:"progress"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		return core.Task{}, nil, err
@@ -516,7 +517,14 @@ func (s *Server) log(r *http.Request, a core.Actor, id int64) (core.Task, []core
 	if in.Due != nil {
 		return core.Task{}, nil, core.BadRequest("due_immutable", "截止时间创建后不能修改，也不能延期")
 	}
-	return s.svc.Log(r.Context(), a, id, in.Content, in.Next, in.Progress)
+	next := in.Next
+	if in.NextCheckAt != "" {
+		if next != "" && next != in.NextCheckAt {
+			return core.Task{}, nil, core.BadRequest("invalid_next", "next 和 next_check_at 不能同时指定不同值")
+		}
+		next = in.NextCheckAt
+	}
+	return s.svc.Log(r.Context(), a, id, in.Content, next, in.Progress)
 }
 
 func (s *Server) done(r *http.Request, a core.Actor, id int64) (core.Task, []core.Notice, error) {

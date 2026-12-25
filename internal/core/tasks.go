@@ -10,7 +10,7 @@ import (
 )
 
 const taskSelect = `SELECT t.id, t.project_id, p.name, t.title, t.description, t.template, t.requester_id, r.name, t.parent_id, t.from_id, t.stage, t.state,
-  t.waiting_on_id, COALESCE(w.name, ''), t.waiting_for, t.chase_from, t.claimed_as, t.due_at, t.result, t.confidential, t.progress, t.created_at, t.updated_at, t.done_at, t.returned_at, t.cancelled_at,
+  t.waiting_on_id, COALESCE(w.name, ''), t.waiting_for, t.chase_from, t.next_check_at, t.claimed_as, t.due_at, t.result, t.confidential, t.progress, t.created_at, t.updated_at, t.done_at, t.returned_at, t.cancelled_at,
   (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.state = 'done'),
   (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.returned_at IS NOT NULL),
   (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.state IN ('open', 'waiting') AND c.returned_at IS NULL),
@@ -32,10 +32,10 @@ func (s *Service) loadTasks(ctx context.Context, q querier, where string, args .
 	for rows.Next() {
 		var t Task
 		var waitingOn, parent, from, progress sql.NullInt64
-		var chaseFrom, due, done, returned, cancelled sql.NullString
+		var chaseFrom, nextCheck, due, done, returned, cancelled sql.NullString
 		var created, updated string
 		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Project, &t.Title, &t.Description, &t.Template, &t.RequesterID, &t.Requester, &parent, &from, &t.Stage, &t.State,
-			&waitingOn, &t.WaitingOn, &t.WaitingFor, &chaseFrom, &t.ClaimedAs, &due, &t.Result, &t.Confidential, &progress, &created, &updated, &done, &returned, &cancelled,
+			&waitingOn, &t.WaitingOn, &t.WaitingFor, &chaseFrom, &nextCheck, &t.ClaimedAs, &due, &t.Result, &t.Confidential, &progress, &created, &updated, &done, &returned, &cancelled,
 			&t.ChildrenDone, &t.ChildrenReturned, &t.ChildrenOpen, &t.ChildrenTotal); err != nil {
 			rows.Close()
 			return nil, err
@@ -60,6 +60,9 @@ func (s *Service) loadTasks(ctx context.Context, q querier, where string, args .
 		if t.State == "waiting" && t.ChaseFrom != nil {
 			at := t.ChaseFrom.Add(ChaseAfter)
 			t.ChaseAt = &at
+		}
+		if t.State == "open" {
+			t.NextCheckAt = parseNullTS(nextCheck)
 		}
 		t.DueAt = parseNullTS(due)
 		t.DoneAt = parseNullTS(done)
@@ -520,7 +523,7 @@ func enterStage(ctx context.Context, tx *sql.Tx, t *Task, idx int) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE stages SET entered_at = ? WHERE task_id = ? AND idx = ?`, ts(now()), t.ID, idx); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE tasks SET stage = ?, state = 'open', waiting_on_id = NULL, waiting_for = '', chase_from = NULL, claimed_as = '', returned_at = NULL WHERE id = ?`, idx, t.ID)
+	_, err := tx.ExecContext(ctx, `UPDATE tasks SET stage = ?, state = 'open', waiting_on_id = NULL, waiting_for = '', chase_from = NULL, next_check_at = NULL, claimed_as = '', returned_at = NULL WHERE id = ?`, idx, t.ID)
 	return err
 }
 
@@ -650,7 +653,7 @@ func (s *Service) finish(ctx context.Context, tx *sql.Tx, a Actor, t *Task, resu
 	if returned {
 		kind, word, noticeKind, returnedAt = "returned", " 已交回", "returned", n
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'done', result = ?, done_at = ?, returned_at = ?, waiting_on_id = NULL, waiting_for = '', chase_from = NULL WHERE id = ?`, result, n, returnedAt, t.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'done', result = ?, done_at = ?, returned_at = ?, waiting_on_id = NULL, waiting_for = '', chase_from = NULL, next_check_at = NULL WHERE id = ?`, result, n, returnedAt, t.ID); err != nil {
 		return nil, err
 	}
 	if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: kind, from: from, content: result}); err != nil {
@@ -737,7 +740,7 @@ func (s *Service) Return(ctx context.Context, a Actor, id int64, reason string) 
 		if _, err := tx.ExecContext(ctx, `UPDATE stages SET assignee_id = ? WHERE task_id = ? AND idx = ?`, r.ID, t.ID, t.Stage); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'open', waiting_on_id = NULL, waiting_for = '', chase_from = NULL, claimed_as = '', returned_at = ? WHERE id = ?`, ts(now()), t.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'open', waiting_on_id = NULL, waiting_for = '', chase_from = NULL, next_check_at = NULL, claimed_as = '', returned_at = ? WHERE id = ?`, ts(now()), t.ID); err != nil {
 			return nil, err
 		}
 		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "returned", to: intp(t.Stage), content: text + "｜交回 " + r.Name}); err != nil {
@@ -902,7 +905,7 @@ func (s *Service) Wait(ctx context.Context, a Actor, id int64, on, what, next st
 				notices = []Notice{{To: m, Kind: "awaited", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: what, Confidential: t.Confidential}}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'waiting', waiting_on_id = ?, waiting_for = ?, chase_from = ?, chase_notified_at = NULL WHERE id = ?`, onID, what, ts(from), t.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'waiting', waiting_on_id = ?, waiting_for = ?, chase_from = ?, chase_notified_at = NULL, next_check_at = NULL WHERE id = ?`, onID, what, ts(from), t.ID); err != nil {
 			return nil, err
 		}
 		return notices, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "waiting", content: WaitText(Task{WaitingOn: on, WaitingFor: what}) + note})
@@ -917,9 +920,19 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 	if progress != nil && (*progress < 0 || *progress > 100) {
 		return Task{}, nil, BadRequest("invalid_progress", "进度在 0 到 100 之间")
 	}
-	from, note, err := s.chaseFrom(next)
-	if err != nil {
-		return Task{}, nil, err
+	var nextAt *time.Time
+	var err error
+	if strings.TrimSpace(next) != "" {
+		nextAt, err = s.parseDue(next)
+		if err != nil {
+			return Task{}, nil, err
+		}
+	}
+	from := now()
+	var note string
+	if nextAt != nil {
+		from = nextAt.Add(-ChaseAfter)
+		note = "｜回查 " + nextAt.In(s.Loc).Format("2006-01-02 15:04")
 	}
 	return s.mutate(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
 		v, err := viewerFrom(ctx, tx, a)
@@ -929,8 +942,19 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 		if !v.sees(t) {
 			return nil, Forbidden("保密任务只有参与人、其归属人或管理员可查看和记录")
 		}
-		if note != "" && (t.State != "waiting" || a.ID != t.AssigneeID) {
-			return nil, BadRequest("not_waiting", "只有负责人能给等待中的任务设回查时间")
+		setOpenNext := false
+		if nextAt != nil {
+			switch {
+			case t.State == "waiting" && a.ID == t.AssigneeID:
+			case t.State == "open" && a.ID == t.RequesterID:
+				setOpenNext = true
+			case t.State == "waiting":
+				return nil, BadRequest("not_waiting", "只有负责人能给等待中的任务设回查时间")
+			case t.State == "open":
+				return nil, BadRequest("not_requester", "只有发起人能给进行中的任务设回查时间")
+			default:
+				return nil, BadRequest("not_waiting", "已结束的任务不能设回查时间")
+			}
 		}
 		if progress != nil {
 			if err := requireControl(ctx, tx, a, t); err != nil {
@@ -941,10 +965,17 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 			}
 			note += "｜进度 " + strconv.Itoa(*progress) + "%"
 		}
+		if setOpenNext {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET next_check_at = ? WHERE id = ?`, ts(*nextAt), t.ID); err != nil {
+				return nil, err
+			}
+		}
 		kind := "progress"
 		var notices []Notice
 		switch {
 		case t.State == "done":
+		case setOpenNext:
+			// Setting next_check_at on an open task defers escalation without re-chasing.
 		case a.ID != t.AssigneeID:
 			since := now().Add(-ChaseAfter)
 			if ea := t.Stages[t.Stage].EnteredAt; ea != nil && ea.After(since) {
@@ -970,6 +1001,12 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET chase_from = ?, chase_notified_at = NULL WHERE id = ?`, ts(from), t.ID); err != nil {
 				return nil, err
 			}
+		case t.State == "open":
+			if t.NextCheckAt != nil {
+				if _, err := tx.ExecContext(ctx, `UPDATE tasks SET next_check_at = NULL WHERE id = ?`, t.ID); err != nil {
+					return nil, err
+				}
+			}
 		}
 		return notices, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: kind, content: content + note})
 	})
@@ -988,7 +1025,7 @@ func (s *Service) Cancel(ctx context.Context, a Actor, id int64, reason string) 
 			return nil, err
 		}
 		n := ts(now())
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'cancelled', result = ?, cancelled_at = ?, waiting_on_id = NULL, waiting_for = '', chase_from = NULL, claimed_as = '' WHERE id = ?`, reason, n, t.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'cancelled', result = ?, cancelled_at = ?, waiting_on_id = NULL, waiting_for = '', chase_from = NULL, next_check_at = NULL, claimed_as = '' WHERE id = ?`, reason, n, t.ID); err != nil {
 			return nil, err
 		}
 		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "cancelled", from: intp(t.Stage), content: reason}); err != nil {
@@ -1080,6 +1117,9 @@ func (s *Service) Assign(ctx context.Context, a Actor, id int64, to, stage strin
 					return nil, err
 				}
 				if _, err := tx.ExecContext(ctx, `UPDATE stages SET entered_at = ? WHERE task_id = ? AND idx = ?`, ts(now()), t.ID, idx); err != nil {
+					return nil, err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE tasks SET next_check_at = NULL WHERE id = ?`, t.ID); err != nil {
 					return nil, err
 				}
 			}
@@ -1481,7 +1521,7 @@ ORDER BY t.chase_from`, memberID)
 		}
 		items = append(items, ReadyItem{Task: t, Reason: "chase", Action: fmt.Sprintf(`回查时间到了（%s）：先用自己的入口查一遍，原会话里对方回没回、系统里有没有结果，查到了 fixer reopen %s 接着做；确实还缺对方的决定或材料，再第 %d 次追，追完 fixer log %s "怎么追的" --next <下次回查时间>`, WaitText(t), t.Ref, n+1, t.Ref)})
 	}
-	esc, err := s.loadTasks(ctx, s.DB, `t.requester_id = ? AND `+escalateCond+` ORDER BY t.id`, memberID)
+	esc, err := s.loadTasks(ctx, s.DB, `t.requester_id = ? AND `+escalateCond+` AND (t.next_check_at IS NULL OR t.next_check_at <= ?) ORDER BY t.id`, memberID, ts(now()))
 	if err != nil {
 		return nil, err
 	}
@@ -1530,8 +1570,11 @@ func (s *Service) Sweep(ctx context.Context) ([]Notice, error) {
 				notices = append(notices, Notice{To: m, Kind: "chase", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.WaitingOn, Body: WaitText(t), Confidential: t.Confidential})
 			}
 		}
-		esc, err := s.loadTasks(ctx, tx, escalateCond+` AND (t.escalate_notified_at IS NULL OR t.escalate_notified_at < (
-  SELECT MAX(r.at) FROM records r WHERE r.subject = 'task' AND r.subject_id = t.id AND r.kind = 'contacted'))`)
+		esc, err := s.loadTasks(ctx, tx, escalateCond+` AND (t.next_check_at IS NULL OR t.next_check_at <= ?) AND (
+  t.escalate_notified_at IS NULL
+  OR t.escalate_notified_at < (SELECT MAX(r.at) FROM records r WHERE r.subject = 'task' AND r.subject_id = t.id AND r.kind = 'contacted')
+  OR (t.next_check_at IS NOT NULL AND t.escalate_notified_at < t.next_check_at)
+)`, ts(n))
 		if err != nil {
 			return err
 		}

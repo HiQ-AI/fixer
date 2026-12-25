@@ -59,6 +59,8 @@ func actionLine(t core.Task) string {
 		if t.ChaseAt != nil {
 			chase = t.ChaseAt.Local().Format("2006-01-02 15:04 -07:00")
 		}
+	} else if t.State == "open" && t.NextCheckAt != nil {
+		chase = t.NextCheckAt.Local().Format("2006-01-02 15:04 -07:00")
 	}
 	var open []string
 	for _, c := range t.Criteria {
@@ -89,13 +91,20 @@ func taskContext(t core.Task) string {
 		return c
 	}
 	if t.LastRecord == nil {
+		if t.State == "open" && t.NextCheckAt != nil {
+			return "回查 " + fmtTime(*t.NextCheckAt)
+		}
 		return ""
 	}
 	body := []rune(strings.Join(strings.Fields(t.LastRecord.Body), " "))
 	if len(body) > 80 {
 		body = append(body[:80], '…')
 	}
-	return fmt.Sprintf("%s %s：%s", t.LastRecord.From, fmtTime(t.LastRecord.At), string(body))
+	line := fmt.Sprintf("%s %s：%s", t.LastRecord.From, fmtTime(t.LastRecord.At), string(body))
+	if t.State == "open" && t.NextCheckAt != nil {
+		line = "回查 " + fmtTime(*t.NextCheckAt) + "｜" + line
+	}
+	return line
 }
 
 func taskHead(t core.Task, wait bool) string {
@@ -131,6 +140,9 @@ func taskHead(t core.Task, wait bool) string {
 	if t.DueAt != nil && t.State != "done" && t.State != "cancelled" {
 		fmt.Fprintf(&b, "  截止 %s", fmtTime(*t.DueAt))
 	}
+	if t.State == "open" && t.NextCheckAt != nil {
+		fmt.Fprintf(&b, "  回查 %s", fmtTime(*t.NextCheckAt))
+	}
 	return b.String()
 }
 
@@ -157,6 +169,8 @@ func printTask(w io.Writer, d core.TaskDetail) {
 	}
 	if t.State == "waiting" {
 		fmt.Fprintf(w, "%s｜回查 %s\n", core.WaitText(t), fmtTime(*t.ChaseAt))
+	} else if t.State == "open" && t.NextCheckAt != nil {
+		fmt.Fprintf(w, "回查 %s\n", fmtTime(*t.NextCheckAt))
 	}
 	if t.Result != "" {
 		fmt.Fprintf(w, "结果 %s\n", t.Result)

@@ -412,7 +412,7 @@ func (a *app) logCmd() *cobra.Command {
 			return a.actionRef("log", args[0], body)
 		},
 	}
-	cmd.Flags().StringVar(&next, "next", "", "waiting task you own: when to check back next")
+	cmd.Flags().StringVar(&next, "next", "", "next check-back time (waiting task: assignee; open task: requester)")
 	cmd.Flags().IntVar(&progress, "progress", 0, "progress percentage, 0-100")
 	cmd.Flags().StringVar(&due, "due", "", "")
 	cmd.Flags().MarkHidden("due")
