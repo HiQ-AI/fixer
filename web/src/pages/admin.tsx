@@ -143,7 +143,7 @@ function AddMember({ kind, onDone, onToken }: { kind: Member["kind"]; onDone: ()
           {kind === "agent" && (
             <div className="grid gap-2">
               <Label htmlFor="am-owner">{t("admin.owner")}</Label>
-              <PersonInput id="am-owner" value={owner} onChange={setOwner} />
+              <PersonInput id="am-owner" kind="human" value={owner} onChange={setOwner} />
             </div>
           )}
         </div>
@@ -286,7 +286,7 @@ function MemberDialogs({ dialog, onClose, onToken }: { dialog?: MemberDialog; on
       body: (
         <div className="grid gap-2">
           <Label htmlFor="kind-owner">{t("admin.owner")}</Label>
-          <PersonInput id="kind-owner" value={value} onChange={setValue} />
+          <PersonInput id="kind-owner" kind="human" value={value} onChange={setValue} />
         </div>
       ),
       submit: () => run(api("PATCH", `/api/admin/members/${m.id}`, { kind: "agent", owner: value.trim() })),
@@ -380,7 +380,7 @@ function Members({ onToken }: { onToken: (t: string) => void }) {
                 <KeyRound />
                 {t("admin.tokens")}
               </Button>
-              <DropdownMenu>
+              <DropdownMenu modal={false}>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="icon" className="size-8 text-muted-foreground" title={t("admin.more")} aria-label={t("admin.more")}>
                     <MoreHorizontal />
@@ -427,7 +427,8 @@ function Members({ onToken }: { onToken: (t: string) => void }) {
   )
   const [search, setSearch] = useState("")
   const [offset, setOffset] = useState(0)
-  const table = useReactTable({ data: members.filter(m => m.name.toLowerCase().includes(search.toLowerCase())), columns, getCoreRowModel: getCoreRowModel() })
+  const filtered = useMemo(() => members.filter((m) => m.name.toLowerCase().includes(search.toLowerCase())), [members, search])
+  const table = useReactTable({ data: filtered, columns, getCoreRowModel: getCoreRowModel(), autoResetPageIndex: false })
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
