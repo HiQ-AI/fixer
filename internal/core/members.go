@@ -52,6 +52,32 @@ func memberByName(ctx context.Context, q querier, name string) (Member, error) {
 	return m, err
 }
 
+func assignableMemberByName(ctx context.Context, q querier, name string) (Member, error) {
+	m, err := memberByName(ctx, q, name)
+	if err != nil {
+		return m, err
+	}
+	if m.Kind == "human" {
+		var agents []string
+		err := eachRow(ctx, q, `SELECT name FROM members WHERE kind = 'agent' AND disabled = 0 AND owner_id = `+strconv.FormatInt(m.ID, 10)+` ORDER BY name`, func(r *sql.Rows) error {
+			var n string
+			if err := r.Scan(&n); err != nil {
+				return err
+			}
+			agents = append(agents, n)
+			return nil
+		})
+		if err != nil {
+			return m, err
+		}
+		if len(agents) > 0 {
+			return m, BadRequest("human_not_assignable", "不能直接派给真人 %s；可改派其名下的 agent：%s", m.Name, strings.Join(agents, "、"))
+		}
+		return m, BadRequest("human_not_assignable", "不能直接派给真人 %s，只能指派给 agent 或 service 成员", m.Name)
+	}
+	return m, nil
+}
+
 func (s *Service) MemberByID(ctx context.Context, id int64) (Member, error) {
 	m, err := getMember(ctx, s.DB, `m.id = ?`, id)
 	if isNoRows(err) {

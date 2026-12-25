@@ -257,7 +257,7 @@ func (s *Service) NewTask(ctx context.Context, a Actor, in NewTaskInput) (Task, 
 		}
 		assignees := make([]Member, len(stages))
 		for i, st := range stages {
-			m, err := memberByName(ctx, tx, st.Who)
+			m, err := assignableMemberByName(ctx, tx, st.Who)
 			if err != nil {
 				return err
 			}
@@ -421,7 +421,7 @@ func turnNotice(t Task, to Member, from Actor, body string) []Notice {
 	if strings.Contains(t.StageName, "验收") {
 		kind = "accept"
 	}
-	return []Notice{{To: to, Kind: kind, TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: from.Name, Body: body}}
+	return []Notice{{To: to, Kind: kind, TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: from.Name, Body: body, Confidential: t.Confidential}}
 }
 
 func (s *Service) mutate(ctx context.Context, a Actor, id int64, fn func(tx *sql.Tx, t *Task) ([]Notice, error)) (Task, []Notice, error) {
@@ -585,7 +585,7 @@ func (s *Service) Pass(ctx context.Context, a Actor, id int64, result, to string
 		}
 		content := result
 		if to != "" {
-			m, err := memberByName(ctx, tx, to)
+			m, err := assignableMemberByName(ctx, tx, to)
 			if err != nil {
 				return nil, err
 			}
@@ -630,7 +630,7 @@ func (s *Service) finish(ctx context.Context, tx *sql.Tx, a Actor, t *Task, resu
 	if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: kind, from: from, content: result}); err != nil {
 		return nil, err
 	}
-	notices, err := s.wake(ctx, tx, a, t.Ref+" "+t.Title+word, `(t.id IN (SELECT task_id FROM deps WHERE depends_on_id = ?) OR t.id = ?)`, t.ID, nullID(t.ParentID))
+	notices, err := s.wake(ctx, tx, a, t, word, `(t.id IN (SELECT task_id FROM deps WHERE depends_on_id = ?) OR t.id = ?)`, t.ID, nullID(t.ParentID))
 	if err != nil {
 		return nil, err
 	}
@@ -646,10 +646,10 @@ func (s *Service) finish(ctx context.Context, tx *sql.Tx, a Actor, t *Task, resu
 	if err != nil || r.Disabled {
 		return notices, err
 	}
-	return append(notices, Notice{To: r, Kind: noticeKind, TaskID: t.ID, Ref: t.Ref, Title: t.Title, From: a.Name, Body: result}), nil
+	return append(notices, Notice{To: r, Kind: noticeKind, TaskID: t.ID, Ref: t.Ref, Title: t.Title, From: a.Name, Body: result, Confidential: t.Confidential}), nil
 }
 
-func (s *Service) wake(ctx context.Context, tx *sql.Tx, a Actor, body, where string, args ...any) ([]Notice, error) {
+func (s *Service) wake(ctx context.Context, tx *sql.Tx, a Actor, src *Task, word, where string, args ...any) ([]Notice, error) {
 	woken, err := s.loadTasks(ctx, tx, `t.state = 'open' AND `+where, args...)
 	if err != nil {
 		return nil, err
@@ -663,7 +663,17 @@ func (s *Service) wake(ctx context.Context, tx *sql.Tx, a Actor, body, where str
 		if err != nil {
 			return nil, err
 		}
-		notices = append(notices, turnNotice(u, m, a, body)...)
+		title := src.Title
+		if src.Confidential {
+			v, err := viewerFrom(ctx, tx, Actor{Member: m})
+			if err != nil {
+				return nil, err
+			}
+			if !v.sees(src) {
+				title = HiddenNoticeTitle
+			}
+		}
+		notices = append(notices, turnNotice(u, m, a, src.Ref+" "+title+word)...)
 	}
 	return notices, nil
 }
@@ -709,14 +719,14 @@ func (s *Service) Return(ctx context.Context, a Actor, id int64, reason string) 
 		}
 		var notices []Notice
 		if t.ParentID != nil {
-			if notices, err = s.wake(ctx, tx, a, t.Ref+" "+t.Title+" 已交回", `t.id = ?`, *t.ParentID); err != nil {
+			if notices, err = s.wake(ctx, tx, a, t, " 已交回", `t.id = ?`, *t.ParentID); err != nil {
 				return nil, err
 			}
 		}
 		if r.Disabled {
 			return notices, nil
 		}
-		return append(notices, Notice{To: r, Kind: "returned", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: text}), nil
+		return append(notices, Notice{To: r, Kind: "returned", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: text, Confidential: t.Confidential}), nil
 	})
 }
 
@@ -819,7 +829,7 @@ func (s *Service) Reject(ctx context.Context, a Actor, id int64, reason, toStage
 		if m.ID == a.ID || m.Disabled {
 			return nil, nil
 		}
-		return []Notice{{To: m, Kind: "sent_back", TaskID: nt.ID, Ref: nt.Ref, Title: nt.Label(), From: a.Name, Body: reason}}, nil
+		return []Notice{{To: m, Kind: "sent_back", TaskID: nt.ID, Ref: nt.Ref, Title: nt.Label(), From: a.Name, Body: reason, Confidential: nt.Confidential}}, nil
 	})
 }
 
@@ -854,13 +864,16 @@ func (s *Service) Wait(ctx context.Context, a Actor, id int64, on, what, next st
 		var onID *int64
 		var notices []Notice
 		if strings.TrimSpace(on) != "" {
-			m, err := memberByName(ctx, tx, on)
+			m, err := assignableMemberByName(ctx, tx, on)
 			if err != nil {
 				return nil, err
 			}
+			if m.ID == t.AssigneeID {
+				return nil, BadRequest("self_wait", "不能等待当前负责人自己（%s）", m.Name)
+			}
 			onID, on = &m.ID, m.Name
 			if m.ID != a.ID && !m.Disabled {
-				notices = []Notice{{To: m, Kind: "awaited", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: what}}
+				notices = []Notice{{To: m, Kind: "awaited", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: what, Confidential: t.Confidential}}
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'waiting', waiting_on_id = ?, waiting_for = ?, chase_from = ?, chase_notified_at = NULL WHERE id = ?`, onID, what, ts(from), t.ID); err != nil {
@@ -883,6 +896,13 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 		return Task{}, nil, err
 	}
 	return s.mutate(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+		v, err := viewerFrom(ctx, tx, a)
+		if err != nil {
+			return nil, err
+		}
+		if !v.sees(t) {
+			return nil, Forbidden("保密任务只有参与人、其归属人或管理员可查看和记录")
+		}
 		if note != "" && (t.State != "waiting" || a.ID != t.AssigneeID) {
 			return nil, BadRequest("not_waiting", "只有负责人能给等待中的任务设回查时间")
 		}
@@ -913,7 +933,7 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 				return nil, err
 			}
 			if !m.Disabled {
-				notices = []Notice{{To: m, Kind: "chased", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: content}}
+				notices = []Notice{{To: m, Kind: "chased", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: content, Confidential: t.Confidential}}
 			}
 		case t.State == "waiting":
 			kind = "contacted"
@@ -980,7 +1000,7 @@ func (s *Service) Assign(ctx context.Context, a Actor, id int64, to, stage strin
 				return nil, BadRequest("invalid_stage", "任务没有环节：%s", stage)
 			}
 		}
-		m, err := memberByName(ctx, tx, to)
+		m, err := assignableMemberByName(ctx, tx, to)
 		if err != nil {
 			return nil, err
 		}
@@ -1023,6 +1043,9 @@ func (s *Service) Claim(ctx context.Context, a Actor, id int64, as string) (Task
 		}
 		if t.AssigneeID != a.ID {
 			return nil, Forbidden("任务 %s 当前环节不在你名下（在 %s）", t.Ref, t.Assignee)
+		}
+		if t.ClaimedAs == as {
+			return nil, nil
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET claimed_as = ? WHERE id = ?`, as, t.ID); err != nil {
 			return nil, err
@@ -1254,8 +1277,10 @@ func (s *Service) Tasks(ctx context.Context, a Actor, f TaskFilter) ([]Task, err
 		return nil, err
 	}
 	limit := f.Limit
-	if limit <= 0 || limit > 1000 {
+	if limit == 0 {
 		limit = 200
+	} else if limit < 0 || limit > 1000 {
+		return nil, BadRequest("invalid_limit", "limit 必须在 1 到 1000 之间（当前 %d），请缩小筛选范围或使用 /api/task-page 分页", limit)
 	}
 	ts, err := s.loadTasks(ctx, s.DB, where+` ORDER BY t.state = 'done', t.updated_at DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
@@ -1422,7 +1447,7 @@ func (s *Service) Sweep(ctx context.Context) ([]Notice, error) {
 				return err
 			}
 			if !m.Disabled {
-				notices = append(notices, Notice{To: m, Kind: "chase", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.WaitingOn, Body: WaitText(t)})
+				notices = append(notices, Notice{To: m, Kind: "chase", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.WaitingOn, Body: WaitText(t), Confidential: t.Confidential})
 			}
 		}
 		esc, err := s.loadTasks(ctx, tx, escalateCond+` AND (t.escalate_notified_at IS NULL OR t.escalate_notified_at < (
@@ -1437,7 +1462,7 @@ func (s *Service) Sweep(ctx context.Context) ([]Notice, error) {
 			if m, ok, err := escalationTarget(ctx, tx, t.RequesterID); err != nil {
 				return err
 			} else if ok {
-				notices = append(notices, Notice{To: m, Kind: "escalate", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.Assignee})
+				notices = append(notices, Notice{To: m, Kind: "escalate", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.Assignee, Confidential: t.Confidential})
 			}
 		}
 		stuck, err := s.loadTasks(ctx, tx, escalateWaitCond+` AND (t.wait_escalated_at IS NULL OR t.wait_escalated_at < `+lastWaitAt+`)`)
@@ -1451,7 +1476,7 @@ func (s *Service) Sweep(ctx context.Context) ([]Notice, error) {
 			if m, ok, err := escalationTarget(ctx, tx, t.RequesterID); err != nil {
 				return err
 			} else if ok {
-				notices = append(notices, Notice{To: m, Kind: "escalate_wait", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.Assignee, Body: WaitText(t)})
+				notices = append(notices, Notice{To: m, Kind: "escalate_wait", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.Assignee, Body: WaitText(t), Confidential: t.Confidential})
 			}
 		}
 		return saveNotices(ctx, tx, notices)

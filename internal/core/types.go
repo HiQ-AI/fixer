@@ -210,15 +210,16 @@ type ReadyItem struct {
 }
 
 type Notice struct {
-	ID     int64     `json:"id"`
-	To     Member    `json:"-"`
-	Kind   string    `json:"kind"`
-	TaskID int64     `json:"task_id"`
-	Ref    string    `json:"ref"`
-	Title  string    `json:"title"`
-	From   string    `json:"from"`
-	Body   string    `json:"body"`
-	At     time.Time `json:"at"`
+	ID           int64     `json:"id"`
+	To           Member    `json:"-"`
+	Kind         string    `json:"kind"`
+	TaskID       int64     `json:"task_id"`
+	Ref          string    `json:"ref"`
+	Title        string    `json:"title"`
+	From         string    `json:"from"`
+	Body         string    `json:"body"`
+	At           time.Time `json:"at"`
+	Confidential bool      `json:"-"`
 }
 
 func (t *Task) Brief() TaskBrief {

@@ -421,7 +421,7 @@ func (a *app) noticesCmd() *cobra.Command {
 				return err
 			}
 			q := url.Values{"after": {strconv.FormatInt(after, 10)}}
-			if limit > 0 {
+			if cmd.Flags().Changed("limit") {
 				q.Set("limit", strconv.Itoa(limit))
 			}
 			var page core.NoticePage
@@ -651,7 +651,7 @@ func (a *app) listCmd() *cobra.Command {
 					q.Set(k, v)
 				}
 			}
-			if limit > 0 {
+			if cmd.Flags().Changed("limit") {
 				q.Set("limit", strconv.Itoa(limit))
 			}
 			var ts []core.Task
@@ -996,20 +996,24 @@ func (a *app) memberID(c *client, name string) (int64, error) {
 
 func (a *app) adminMemberCmd() *cobra.Command {
 	member := &cobra.Command{Use: "member", Short: "Manage members"}
-	var name, owner string
+	var name, kind, owner string
 	var disable, enable bool
 	cmd := &cobra.Command{
 		Use:   "set <name>",
-		Short: "Rename a member, change an agent's owner, or disable or enable a member",
+		Short: "Rename a member, change kind/owner, or disable or enable a member",
 		Long:  `Disabling adds （已停用） to the member name. Use the current name to re-enable the member and restore the original name if available.`,
 		Example: `  fixer admin member set collector --disable
   fixer admin member set "collector（已停用）" --enable
-  fixer admin member set collector --name harvester --owner Alex`,
+  fixer admin member set collector --name harvester --owner Alex
+  fixer admin member set bot --kind agent --owner Alex`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var patch core.MemberPatch
 			if cmd.Flags().Changed("name") {
 				patch.Name = &name
+			}
+			if cmd.Flags().Changed("kind") {
+				patch.Kind = &kind
 			}
 			if cmd.Flags().Changed("owner") {
 				patch.Owner = &owner
@@ -1018,7 +1022,7 @@ func (a *app) adminMemberCmd() *cobra.Command {
 				patch.Disabled = &disable
 			}
 			if patch == (core.MemberPatch{}) {
-				return errors.New("需要 --name、--owner、--disable 或 --enable")
+				return errors.New("需要 --name、--kind、--owner、--disable 或 --enable")
 			}
 			c, err := a.client()
 			if err != nil {
@@ -1041,6 +1045,7 @@ func (a *app) adminMemberCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "new name; members bound to DingTalk or enterprise login follow that name")
+	cmd.Flags().StringVar(&kind, "kind", "", "member kind: human, agent, or service (admin only)")
 	cmd.Flags().StringVar(&owner, "owner", "", "new owner of the agent (admin only)")
 	cmd.Flags().BoolVar(&disable, "disable", false, "disable the member (admin only)")
 	cmd.Flags().BoolVar(&enable, "enable", false, "enable the member (admin only)")

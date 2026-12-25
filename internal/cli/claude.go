@@ -26,6 +26,7 @@ func (a *app) hookCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var in struct {
+				StopHookActive  bool              `json:"stop_hook_active"`
 				BackgroundTasks []json.RawMessage `json:"background_tasks"`
 			}
 			raw, err := io.ReadAll(os.Stdin)
@@ -37,7 +38,7 @@ func (a *app) hookCmd() *cobra.Command {
 					return fmt.Errorf("hook 输入不是 JSON：%w", err)
 				}
 			}
-			if len(in.BackgroundTasks) > 0 {
+			if in.StopHookActive || len(in.BackgroundTasks) > 0 {
 				return nil
 			}
 			c, err := a.client()
@@ -111,7 +112,11 @@ func (a *app) primeCmd() *cobra.Command {
 				}
 				if section("在等别人", len(mine.Waiting)) {
 					for _, t := range head(mine.Waiting, 10) {
-						fmt.Fprintf(w, "- %s %s：%s，%s 回查\n", t.Ref, t.Label(), core.WaitText(t), fmtTime(*t.ChaseAt))
+						chase := "未设"
+						if t.ChaseAt != nil {
+							chase = fmtTime(*t.ChaseAt)
+						}
+						fmt.Fprintf(w, "- %s %s：%s，%s 回查\n", t.Ref, t.Label(), core.WaitText(t), chase)
 					}
 				}
 				if section("你发起的", len(mine.Raised)) {
