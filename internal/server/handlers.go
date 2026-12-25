@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/HiQ-AI/fixer/internal/core"
@@ -31,6 +32,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/mine", s.auth(s.mine))
 	mux.HandleFunc("GET /api/ready", s.auth(s.ready))
 	mux.HandleFunc("GET /api/notices", s.auth(s.notices))
+	mux.HandleFunc("GET /api/notices/unread", s.auth(s.unreadNotices))
+	mux.HandleFunc("POST /api/notices/read", s.auth(s.readNotices))
 	mux.HandleFunc("GET /api/waits", s.auth(s.waits))
 	mux.HandleFunc("GET /api/members", s.auth(s.members))
 
@@ -50,6 +53,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{ref}/wait", s.auth(s.taskAction(s.wait)))
 	mux.HandleFunc("POST /api/tasks/{ref}/log", s.auth(s.taskAction(s.log)))
 	mux.HandleFunc("POST /api/tasks/{ref}/done", s.auth(s.taskAction(s.done)))
+	mux.HandleFunc("POST /api/tasks/{ref}/cancel", s.auth(s.taskAction(s.cancelTask)))
 	mux.HandleFunc("POST /api/tasks/{ref}/reopen", s.auth(s.taskAction(s.reopen)))
 	mux.HandleFunc("POST /api/tasks/{ref}/return", s.auth(s.taskAction(s.returnTask)))
 	mux.HandleFunc("POST /api/tasks/{ref}/assign", s.auth(s.taskAction(s.assign)))
@@ -99,16 +103,37 @@ func (s *Server) myTokens(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ts)
 }
 
+func parseExpiry(raw string) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return &t, nil
+	}
+	if t, err := time.Parse("2006-01-02", raw); err == nil {
+		end := t.Add(24*time.Hour - time.Second)
+		return &end, nil
+	}
+	return nil, core.BadRequest("invalid_expiry", "过期时间格式无效（用 YYYY-MM-DD 或 RFC3339）")
+}
+
 func (s *Server) createMyToken(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Label string `json:"label"`
+		Label     string `json:"label"`
+		ExpiresAt string `json:"expires_at"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
+	exp, err := parseExpiry(in.ExpiresAt)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	a := actorFrom(r)
-	tok, err := s.svc.CreateToken(r.Context(), a, a.ID, in.Label)
+	tok, err := s.svc.CreateToken(r.Context(), a, a.ID, in.Label, exp)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -207,6 +232,31 @@ func (s *Server) notices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
+func (s *Server) unreadNotices(w http.ResponseWriter, r *http.Request) {
+	n, err := s.svc.UnreadNoticeCount(r.Context(), actorFrom(r))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"unread": n})
+}
+
+func (s *Server) readNotices(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs []int64 `json:"ids"`
+		All bool    `json:"all"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.svc.MarkNoticesRead(r.Context(), actorFrom(r), in.IDs, in.All); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) waits(w http.ResponseWriter, r *http.Request) {
 	ts, err := s.svc.Waits(r.Context(), actorFrom(r))
 	if err != nil {
@@ -300,7 +350,7 @@ func (s *Server) taskPage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, core.BadRequest("invalid_offset", "分页位置无效"))
 		return
 	}
-	f := core.TaskFilter{Assignee: q.Get("assignee"), Project: q.Get("project"), Search: q.Get("search")}
+	f := core.TaskFilter{Assignee: q.Get("assignee"), Requester: q.Get("requester"), WaitingOn: q.Get("waiting_on"), Project: q.Get("project"), Search: q.Get("search")}
 	page, err := s.svc.TaskPage(r.Context(), actorFrom(r), f, q.Get("scope"), q.Get("state"), q.Get("since"), offset)
 	if err != nil {
 		writeErr(w, err)
@@ -336,6 +386,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	in.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	t, notices, err := s.svc.NewTask(r.Context(), actorFrom(r), in)
 	if err != nil {
 		writeErr(w, err)
@@ -476,6 +527,16 @@ func (s *Server) done(r *http.Request, a core.Actor, id int64) (core.Task, []cor
 		return core.Task{}, nil, err
 	}
 	return s.svc.Done(r.Context(), a, id, in.Result)
+}
+
+func (s *Server) cancelTask(r *http.Request, a core.Actor, id int64) (core.Task, []core.Notice, error) {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		return core.Task{}, nil, err
+	}
+	return s.svc.Cancel(r.Context(), a, id, in.Reason)
 }
 
 func (s *Server) reopen(r *http.Request, a core.Actor, id int64) (core.Task, []core.Notice, error) {
@@ -619,13 +680,19 @@ func (s *Server) createMemberToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Label string `json:"label"`
+		Label     string `json:"label"`
+		ExpiresAt string `json:"expires_at"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, err)
 		return
 	}
-	tok, err := s.svc.CreateToken(r.Context(), actorFrom(r), id, in.Label)
+	exp, err := parseExpiry(in.ExpiresAt)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	tok, err := s.svc.CreateToken(r.Context(), actorFrom(r), id, in.Label, exp)
 	if err != nil {
 		writeErr(w, err)
 		return

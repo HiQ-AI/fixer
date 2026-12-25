@@ -21,7 +21,7 @@ func (s *Service) Overview(ctx context.Context) ([]OverviewTask, error) {
 	err := eachRow(ctx, s.DB, `SELECT t.project_id, cs.assignee_id, t.state, COALESCE(w.name,''), t.created_at, COALESCE(t.due_at,''), COALESCE(t.done_at,'')
  FROM tasks t JOIN stages cs ON cs.task_id=t.id AND cs.idx=t.stage
  LEFT JOIN members w ON w.id=t.waiting_on_id
- WHERE t.state <> 'done' OR t.done_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-22 days')`, func(rows *sql.Rows) error {
+ WHERE t.state IN ('open', 'waiting') OR (t.state = 'done' AND t.done_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-22 days'))`, func(rows *sql.Rows) error {
 		var item OverviewTask
 		if err := rows.Scan(&item.Project, &item.Member, &item.State, &item.Waiting, &item.Created, &item.Due, &item.Done); err != nil {
 			return err

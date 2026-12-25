@@ -220,7 +220,7 @@ func (s *Service) CreateMember(ctx context.Context, a Actor, kind, name, owner s
 		}
 		content := "创建成员 " + name
 		if kind != "human" {
-			token, err = insertToken(ctx, tx, id, "")
+			token, err = insertToken(ctx, tx, id, "", nil)
 			if err != nil {
 				return err
 			}
@@ -498,15 +498,18 @@ func boolWord(b bool, yes, no string) string {
 	return no
 }
 
-func insertToken(ctx context.Context, q querier, memberID int64, label string) (string, error) {
+func insertToken(ctx context.Context, q querier, memberID int64, label string, expiresAt *time.Time) (string, error) {
 	raw := randomSecret("fx_")
-	_, err := q.ExecContext(ctx, `INSERT INTO tokens (member_id, hash, label, created_at) VALUES (?, ?, ?, ?)`, memberID, HashSecret(raw), label, ts(now()))
+	_, err := q.ExecContext(ctx, `INSERT INTO tokens (member_id, hash, label, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`, memberID, HashSecret(raw), label, ts(now()), nullTS(expiresAt))
 	return raw, err
 }
 
-func (s *Service) CreateToken(ctx context.Context, a Actor, memberID int64, label string) (string, error) {
+func (s *Service) CreateToken(ctx context.Context, a Actor, memberID int64, label string, expiresAt *time.Time) (string, error) {
 	if !a.IsAdmin && a.ID != memberID {
 		return "", Forbidden("只能给自己创建令牌")
+	}
+	if expiresAt != nil && !expiresAt.After(now()) {
+		return "", BadRequest("invalid_expiry", "令牌过期时间必须在未来")
 	}
 	var raw string
 	err := s.tx(ctx, func(tx *sql.Tx) error {
@@ -517,7 +520,7 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, memberID int64, labe
 		if err != nil {
 			return err
 		}
-		raw, err = insertToken(ctx, tx, memberID, label)
+		raw, err = insertToken(ctx, tx, memberID, label, expiresAt)
 		if err != nil {
 			return err
 		}
@@ -530,7 +533,7 @@ func (s *Service) Tokens(ctx context.Context, a Actor, memberID int64) ([]Token,
 	if !a.IsAdmin && a.ID != memberID {
 		return nil, Forbidden("只能查看自己的令牌")
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, member_id, label, created_at, last_used_at FROM tokens WHERE member_id = ? ORDER BY id`, memberID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, member_id, label, created_at, last_used_at, expires_at FROM tokens WHERE member_id = ? ORDER BY id`, memberID)
 	if err != nil {
 		return nil, err
 	}
@@ -539,12 +542,13 @@ func (s *Service) Tokens(ctx context.Context, a Actor, memberID int64) ([]Token,
 	for rows.Next() {
 		var t Token
 		var created string
-		var used sql.NullString
-		if err := rows.Scan(&t.ID, &t.MemberID, &t.Label, &created, &used); err != nil {
+		var used, expires sql.NullString
+		if err := rows.Scan(&t.ID, &t.MemberID, &t.Label, &created, &used, &expires); err != nil {
 			return nil, err
 		}
 		t.CreatedAt = parseTS(created)
 		t.LastUsedAt = parseNullTS(used)
+		t.ExpiresAt = parseNullTS(expires)
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -553,7 +557,8 @@ func (s *Service) Tokens(ctx context.Context, a Actor, memberID int64) ([]Token,
 func (s *Service) DeleteToken(ctx context.Context, a Actor, id int64) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		var memberID int64
-		err := tx.QueryRowContext(ctx, `SELECT member_id FROM tokens WHERE id = ?`, id).Scan(&memberID)
+		var label string
+		err := tx.QueryRowContext(ctx, `SELECT member_id, label FROM tokens WHERE id = ?`, id).Scan(&memberID, &label)
 		if isNoRows(err) {
 			return NotFound("令牌不存在")
 		}
@@ -566,13 +571,32 @@ func (s *Service) DeleteToken(ctx context.Context, a Actor, id int64) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE id = ?`, id); err != nil {
 			return err
 		}
-		return writeRecord(ctx, tx, a, rec{subject: "member", subjectID: memberID, kind: "updated", content: "吊销令牌"})
+		content := "吊销令牌 #" + strconv.FormatInt(id, 10)
+		if label != "" {
+			content += "（" + label + "）"
+		}
+		return writeRecord(ctx, tx, a, rec{subject: "member", subjectID: memberID, kind: "updated", content: content})
 	})
 }
 
+const tokenTouchInterval = 5 * time.Minute
+
 func (s *Service) MemberByToken(ctx context.Context, raw string) (Member, error) {
 	h := HashSecret(raw)
-	m, err := getMember(ctx, s.DB, `m.id = (SELECT member_id FROM tokens WHERE hash = ?)`, h)
+	var memberID int64
+	var lastUsed, expires sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT member_id, last_used_at, expires_at FROM tokens WHERE hash = ?`, h).Scan(&memberID, &lastUsed, &expires)
+	if isNoRows(err) {
+		return Member{}, Unauthorized()
+	}
+	if err != nil {
+		return Member{}, err
+	}
+	n := now()
+	if exp := parseNullTS(expires); exp != nil && !exp.After(n) {
+		return Member{}, Unauthorized()
+	}
+	m, err := getMember(ctx, s.DB, `m.id = ?`, memberID)
 	if isNoRows(err) {
 		return m, Unauthorized()
 	}
@@ -582,7 +606,9 @@ func (s *Service) MemberByToken(ctx context.Context, raw string) (Member, error)
 	if m.Disabled {
 		return m, Unauthorized()
 	}
-	_, err = s.DB.ExecContext(ctx, `UPDATE tokens SET last_used_at = ? WHERE hash = ?`, ts(now()), h)
+	if prev := parseNullTS(lastUsed); prev == nil || n.Sub(*prev) >= tokenTouchInterval {
+		_, err = s.DB.ExecContext(ctx, `UPDATE tokens SET last_used_at = ? WHERE hash = ?`, ts(n), h)
+	}
 	return m, err
 }
 

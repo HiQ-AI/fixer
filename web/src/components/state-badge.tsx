@@ -1,4 +1,4 @@
-import { CircleCheck, CircleDot, CornerUpLeft, Hourglass } from "lucide-react"
+import { Ban, CircleCheck, CircleDot, CornerUpLeft, Hourglass } from "lucide-react"
 import { t } from "@/i18n"
 import type { TaskState } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -7,15 +7,17 @@ export const stateTone: Record<TaskState, string> = {
   open: "text-primary",
   waiting: "text-warning",
   done: "text-success",
+  cancelled: "text-muted-foreground",
 }
 
 const tone: Record<TaskState, string> = {
   open: "bg-primary/10 text-primary",
   waiting: "bg-warning/12 text-warning",
   done: "bg-success/12 text-success",
+  cancelled: "bg-muted text-muted-foreground",
 }
 
-const icons = { open: CircleDot, waiting: Hourglass, done: CircleCheck }
+const icons = { open: CircleDot, waiting: Hourglass, done: CircleCheck, cancelled: Ban }
 
 export function StateIcon({ state, className }: { state: TaskState; className?: string }) {
   const Icon = icons[state]

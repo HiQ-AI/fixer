@@ -19,7 +19,7 @@ const reasonTone = {
 }
 
 export function isOverdue(task: Task) {
-  return !!task.due_at && task.state !== "done" && new Date(task.due_at) < new Date()
+  return !!task.due_at && task.state !== "done" && task.state !== "cancelled" && new Date(task.due_at) < new Date()
 }
 
 export function StageDots({ task, className }: { task: Task; className?: string }) {
@@ -59,7 +59,7 @@ export function TaskCard({ task, reason, showProject = true }: { task: Task | Re
       <StateIcon state={task.state} className="mt-0.5" />
       <div className="grid min-w-0 flex-1 grid-cols-1 gap-1.5 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className={cn("font-medium leading-snug", task.state === "done" && "text-muted-foreground")}>{task.title}</span>
+          <span className={cn("font-medium leading-snug", (task.state === "done" || task.state === "cancelled") && "text-muted-foreground")}>{task.title}</span>
           {task.stage_name && <Badge variant="secondary" className="font-normal">{task.stage_name}</Badge>}
           {reason && <Badge className={cn("font-medium", reasonTone[reason])}>{t(`reason.${reason}`)}</Badge>}
           {task.returned_at && reason !== "returned" && <ReturnedBadge />}
@@ -93,7 +93,7 @@ export function TaskCard({ task, reason, showProject = true }: { task: Task | Re
               {task.children_returned > 0 && <span className="text-destructive">{t("task.childrenReturned", { n: task.children_returned })}</span>}
             </span>
           )}
-          {task.due_at && task.state !== "done" && (
+          {task.due_at && task.state !== "done" && task.state !== "cancelled" && (
             <span className="inline-flex items-center gap-1 whitespace-nowrap">
               {task.state === "waiting" && t("task.due")}
               <Due task={task} />

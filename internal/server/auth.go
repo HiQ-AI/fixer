@@ -39,8 +39,19 @@ func (s *Server) providers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) secureCookie() bool {
-	return strings.HasPrefix(s.BaseURL(), "https://")
+func (s *Server) secureCookie(r *http.Request) bool {
+	if strings.HasPrefix(s.BaseURL(), "https://") {
+		return true
+	}
+	if r != nil {
+		if r.TLS != nil {
+			return true
+		}
+		if proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); strings.EqualFold(proto, "https") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, m core.Member) error {
@@ -49,7 +60,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, m core.Mem
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: raw, Path: "/", HttpOnly: true, Secure: s.secureCookie(),
+		Name: sessionCookie, Value: raw, Path: "/", HttpOnly: true, Secure: s.secureCookie(r),
 		SameSite: http.SameSiteLaxMode, Expires: time.Now().Add(30 * 24 * time.Hour),
 	})
 	return nil
@@ -86,7 +97,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", HttpOnly: true, Secure: s.secureCookie(r), SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -133,7 +144,7 @@ func (s *Server) newState(w http.ResponseWriter, r *http.Request) (string, bool)
 		}
 		state = bindPrefix + state
 	}
-	http.SetCookie(w, &http.Cookie{Name: stateCookie, Value: state, Path: "/auth/", HttpOnly: true, Secure: s.secureCookie(), SameSite: http.SameSiteLaxMode, MaxAge: 600})
+	http.SetCookie(w, &http.Cookie{Name: stateCookie, Value: state, Path: "/auth/", HttpOnly: true, Secure: s.secureCookie(r), SameSite: http.SameSiteLaxMode, MaxAge: 600})
 	return state, true
 }
 
@@ -323,7 +334,7 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 			return "", err
 		}
 		verifier, nonce := oauth2.GenerateVerifier(), randomHex(24)
-		http.SetCookie(w, &http.Cookie{Name: "fixer_oidc", Value: verifier + "." + nonce, Path: "/auth/oidc/callback", HttpOnly: true, Secure: s.secureCookie(), SameSite: http.SameSiteLaxMode, MaxAge: 600})
+		http.SetCookie(w, &http.Cookie{Name: "fixer_oidc", Value: verifier + "." + nonce, Path: "/auth/oidc/callback", HttpOnly: true, Secure: s.secureCookie(r), SameSite: http.SameSiteLaxMode, MaxAge: 600})
 		return conf.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oidc.Nonce(nonce)), nil
 	})
 }
@@ -354,7 +365,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.loginFailed(w, r, core.Unauthorized(), true)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "fixer_oidc", Path: "/auth/oidc/callback", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: "fixer_oidc", Path: "/auth/oidc/callback", HttpOnly: true, Secure: s.secureCookie(r), SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	tok, err := conf.Exchange(r.Context(), q.Get("code"), oauth2.VerifierOption(verifier))
 	if err != nil {
 		s.loginFailed(w, r, err, true)

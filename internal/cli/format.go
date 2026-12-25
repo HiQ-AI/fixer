@@ -10,17 +10,17 @@ import (
 	"github.com/HiQ-AI/fixer/internal/core"
 )
 
-var stateWord = map[string]string{"open": "进行", "waiting": "等待", "done": "完成"}
+var stateWord = map[string]string{"open": "进行", "waiting": "等待", "done": "完成", "cancelled": "作废"}
 
 var kindWord = map[string]string{
 	"created": "创建", "assigned": "指派", "passed": "交接", "contacted": "联系", "waiting": "等待",
-	"concluded": "结论", "closed": "关闭", "reopened": "重开", "sent_back": "退回", "claimed": "认领",
+	"concluded": "结论", "closed": "关闭", "cancelled": "作废", "reopened": "重开", "sent_back": "退回", "claimed": "认领",
 	"progress": "进展", "checked": "验收", "updated": "修改", "returned": "交回",
 }
 
 var noticeWord = map[string]string{
 	"turn": "轮到你", "accept": "待你验收", "sent_back": "被退回", "chase": "该追了", "escalate": "催了两次没回",
-	"escalate_wait": "等人追了两次没回", "finished": "已完成", "chased": "催办", "returned": "被交回", "awaited": "在等你",
+	"escalate_wait": "等人追了两次没回", "finished": "已完成", "cancelled": "已作废", "chased": "催办", "returned": "被交回", "awaited": "在等你",
 }
 
 var readyReasonWord = map[string]string{
@@ -50,7 +50,7 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func actionLine(t core.Task) string {
 	stage := "—"
-	if t.State != "done" {
+	if t.State != "done" && t.State != "cancelled" {
 		stage = stageName(t, t.Stage)
 	}
 	waiting, chase := "不在等待", "—"
@@ -128,7 +128,7 @@ func taskHead(t core.Task, wait bool) string {
 	if t.Progress != nil {
 		fmt.Fprintf(&b, "  进度 %d%%", *t.Progress)
 	}
-	if t.DueAt != nil && t.State != "done" {
+	if t.DueAt != nil && t.State != "done" && t.State != "cancelled" {
 		fmt.Fprintf(&b, "  截止 %s", fmtTime(*t.DueAt))
 	}
 	return b.String()
@@ -137,6 +137,9 @@ func taskHead(t core.Task, wait bool) string {
 func printTask(w io.Writer, d core.TaskDetail) {
 	t := d.Task
 	fmt.Fprintf(w, "%s %s\n", t.Ref, t.Title)
+	if t.Description != "" {
+		fmt.Fprintf(w, "\n%s\n\n", t.Description)
+	}
 	state := stateWord[t.State]
 	if t.ReturnedAt != nil {
 		state += "·已交回"
@@ -162,7 +165,7 @@ func printTask(w io.Writer, d core.TaskDetail) {
 		fmt.Fprintln(w, "\n环节")
 		for _, st := range t.Stages {
 			mark := " "
-			if st.Idx == t.Stage && t.State != "done" {
+			if st.Idx == t.Stage && t.State != "done" && t.State != "cancelled" {
 				mark = "▶"
 			} else if st.Idx < t.Stage || t.State == "done" {
 				mark = "✓"

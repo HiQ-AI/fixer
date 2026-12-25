@@ -1,4 +1,3 @@
-import { TaskBrowser } from "@/components/task-page"
 import { useState } from "react"
 import { Link, useParams } from "react-router"
 import { ChevronRight, Hourglass, Plus, Trash2, Undo2 } from "lucide-react"
@@ -18,7 +17,7 @@ import { StateIcon } from "@/components/state-badge"
 import { t } from "@/i18n"
 import { api, post, showError, useLoad } from "@/lib/api"
 import { pct } from "@/lib/format"
-import type { Project, Task, Template } from "@/lib/types"
+import type { Board, Project, Task, Template } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 function BoardCard({ task }: { task: Task }) {
@@ -154,9 +153,23 @@ export function ProjectPage() {
   const { name = "" } = useParams()
   const { data } = useLoad<{ projects: Project[] }>("/api/projects")
   const [version, refresh] = useState(0)
+  const [state, setState] = useState<"active" | "done" | "cancelled">("active")
+  const [search, setSearch] = useState("")
   const p = data?.projects.find(item => item.name === name || String(item.id) === name)
+  const { data: board } = useLoad<Board>(p ? `/api/projects/${encodeURIComponent(p.name)}?v=${version}` : null)
   if (!data) return <Loading />
   if (!p) return <PageTitle>{t("list.empty")}</PageTitle>
+  const q = search.trim().toLowerCase()
+  const allTasks = (board?.tasks ?? []).filter(x => {
+    if (state === "active" && (x.state === "done" || x.state === "cancelled")) return false
+    if (state === "done" && x.state !== "done") return false
+    if (state === "cancelled" && x.state !== "cancelled") return false
+    if (!q) return true
+    return x.ref.toLowerCase().includes(q) || x.title.toLowerCase().includes(q) || (x.description ?? "").toLowerCase().includes(q)
+  })
+  const cols = state === "active"
+    ? [...new Set([...(board?.columns ?? []), ...allTasks.map(x => x.stage_name)])].filter(c => c !== undefined)
+    : []
   return (
     <div className="grid min-w-0 grid-cols-1 gap-8">
       <header className="grid gap-3">
@@ -189,13 +202,24 @@ export function ProjectPage() {
           </span>
         </div>
       </header>
-      <TaskBrowser key={`${p.id}-${version}`} project={String(p.id)}>{(tasks, done) => (
-        <div className="flex min-w-0 snap-x items-start gap-3 overflow-x-auto pb-2">
-          {done ? <Column title={t("board.done")} tasks={tasks} done /> :
-            [...new Set(tasks.map(x => x.stage_name))].map(c => <Column key={c} title={c || t("board.single")} tasks={tasks.filter(x => x.stage_name === c)} />)}
-          {!tasks.length && !done && <p className="py-4 text-muted-foreground">{t("list.empty")}</p>}
+      <div className="grid min-w-0 grid-cols-1 gap-4">
+        <div className="flex flex-wrap items-center gap-2">
+          {(["active", "done", "cancelled"] as const).map(s => (
+            <Button key={s} size="sm" variant={state === s ? "default" : "outline"} onClick={() => setState(s)}>
+              {s === "active" ? t("overview.active") : s === "done" ? t("board.done") : t("board.cancelled")}
+            </Button>
+          ))}
+          <Input type="search" className="min-w-44 flex-1 max-w-sm" placeholder={t("list.search")} value={search} onChange={e => setSearch(e.target.value)} />
         </div>
-      )}</TaskBrowser>
+        {!board ? <Loading /> : (
+          <div className="flex min-w-0 snap-x items-start gap-3 overflow-x-auto pb-2">
+            {state === "done" ? <Column title={t("board.done")} tasks={allTasks} done /> :
+             state === "cancelled" ? <Column title={t("board.cancelled")} tasks={allTasks} done /> :
+             cols.map(c => <Column key={c} title={c || t("board.single")} tasks={allTasks.filter(x => x.stage_name === c)} />)}
+            {allTasks.length === 0 && state === "active" && cols.length === 0 && <p className="py-4 text-muted-foreground">{t("list.empty")}</p>}
+          </div>
+        )}
+      </div>
       <Templates category={p.category} />
     </div>
   )

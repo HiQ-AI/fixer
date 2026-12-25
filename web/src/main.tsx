@@ -8,6 +8,7 @@ import { LoginPage } from "@/pages/login"
 import { SetupPage } from "@/pages/setup"
 import { Overview, MemberTasks } from "@/pages/overview"
 import { MinePage } from "@/pages/mine"
+import { TasksPage } from "@/pages/tasks"
 import { ProjectsPage } from "@/pages/projects"
 import { ProjectPage } from "@/pages/project"
 import { WaitsPage } from "@/pages/waits"
@@ -31,6 +32,7 @@ createRoot(document.getElementById("root")!).render(
           <Route element={<Shell />}>
             <Route index element={<Overview />} />
             <Route path="mine" element={<MinePage />} />
+            <Route path="tasks" element={<TasksPage />} />
             <Route path="team" element={<Overview view="team" />} />
             <Route path="team/:name" element={<MemberTasks />} />
             <Route path="office" element={<Overview view="office" />} />
