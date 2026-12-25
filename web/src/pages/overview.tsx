@@ -43,8 +43,11 @@ export function Overview({ view = 'home' }: { view?: 'home' | 'team' | 'office' 
   if (!data || (view === 'home' && !catalog)) return <Loading />
   const { total, members: stats } = data
   const match = (name: string) => name.toLowerCase().includes(search.trim().toLowerCase())
-  const people = members.filter(m => !m.disabled && m.kind !== 'service')
-  const agents = people.filter(m => m.kind === 'agent')
+  const activeMembers = members.filter(m => !m.disabled)
+  const agents = activeMembers.filter(m => m.kind === 'agent')
+  const services = activeMembers.filter(m => m.kind === 'service')
+  const humans = activeMembers.filter(m => m.kind === 'human')
+  const people = [...agents, ...services]
   const list = (view === 'home' ? agents : people).filter(m => match(m.name)).sort((a, b) => (stats[b.id]?.late ?? 0) - (stats[a.id]?.late ?? 0) || (stats[b.id]?.active ?? 0) - (stats[a.id]?.active ?? 0))
   const visible = list.slice(offset, offset + 20)
   const searchBox = <Input type="search" className="mb-3 max-w-sm" placeholder={t('list.filter')} aria-label={t('list.filter')} value={search} onChange={e => { setSearch(e.target.value); setOffset(0); setProjectOffset(0) }} />
@@ -68,10 +71,27 @@ export function Overview({ view = 'home' }: { view?: 'home' | 'team' | 'office' 
   if (view !== 'home') return <>
     <h1 className="fx-page-title">{view === 'office' ? t('nav.office') : t('overview.board')} · {list.length}</h1>
     {searchBox}
-    {(['agent', 'human'] as const).map(kind => <section key={kind}>
-      <div className="fx-heading"><h2>{kind === 'agent' ? t('overview.agents') : t('overview.staff')} · {list.filter(m => m.kind === kind).length}</h2></div>
-      <div className={view === 'office' ? 'fx-desks' : 'fx-paper fx-teams'}>{visible.filter(m => m.kind === kind).map(card)}</div>
-    </section>)}{pager}
+    {(['agent', 'service'] as const).map(kind => {
+      const items = visible.filter(m => m.kind === kind)
+      if (kind === 'service' && items.length === 0) return null
+      return <section key={kind}>
+        <div className="fx-heading"><h2>{kind === 'agent' ? t('overview.agents') : t('overview.services')} · {list.filter(m => m.kind === kind).length}</h2></div>
+        <div className={view === 'office' ? 'fx-desks' : 'fx-paper fx-teams'}>{items.map(card)}</div>
+      </section>
+    })}{pager}
+    {view === 'team' && humans.length > 0 && (
+      <section className="mt-6">
+        <div className="fx-heading"><h2>{t('overview.humansReadonly')} · {humans.filter(m => match(m.name)).length}</h2></div>
+        <div className="flex flex-wrap gap-2">
+          {humans.filter(m => match(m.name)).map(m => (
+            <span key={m.id} className="inline-flex items-center gap-2 rounded-full border bg-card px-3 py-1 text-xs text-muted-foreground">
+              <Avatar name={m.name} kind="human" className="size-5 text-[10px]" />
+              {m.name}
+            </span>
+          ))}
+        </div>
+      </section>
+    )}
   </>
   return <><h1 className="fx-page-title">{t("overview.title")}</h1>
     <Signal items={[[t("overview.active"), total.active], [t("overview.waiting"), total.waiting], [t("overview.late"), total.late], [t("overview.done"), total.done]]} />

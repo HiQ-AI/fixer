@@ -47,15 +47,15 @@ export function TaskBrowser({ scope = '', project = '', assignee = '', children 
       <SelectContent><SelectItem value="all">{label}</SelectItem>{choices.map(([value, text]) => <SelectItem key={value} value={value}>{text}</SelectItem>)}</SelectContent>
     </Select>
   }
-  const states = scope === 'waits' ? ['waiting', 'late'] : ['active', 'late', 'open', 'waiting', 'done']
-  const labels: Record<string, string> = { active: t('overview.active'), late: t('overview.late'), open: t('state.open'), waiting: t('state.waiting'), done: t('board.done') }
+  const states = scope === 'waits' ? ['waiting', 'late'] : ['active', 'late', 'open', 'waiting', 'done', 'cancelled']
+  const labels: Record<string, string> = { active: t('overview.active'), late: t('overview.late'), open: t('state.open'), waiting: t('state.waiting'), done: t('board.done'), cancelled: t('board.cancelled') }
   return <div className="grid min-w-0 grid-cols-1 gap-4">
     <div className="flex flex-wrap gap-2">
       {states.map(state => <Button key={state} size="sm" variant={filters.state === state ? 'default' : 'outline'} aria-pressed={filters.state === state} onClick={() => change('state', state)}>{labels[state]} {data?.counts[state]}</Button>)}
     </div>
     <div className="flex flex-wrap gap-2">
       <Input type="search" className="min-w-40 flex-1" placeholder={t('list.search')} aria-label={t('list.search')} value={filters.search} onChange={e => change('search', e.target.value)} />
-      {!assignee && scope !== 'mine' && select('assignee', t('list.assignee'), members.filter(m => !m.disabled && m.kind !== 'service').map(m => [m.name, m.name]))}
+      {!assignee && scope !== 'mine' && select('assignee', t('list.assignee'), members.filter(m => !m.disabled && m.kind !== 'human').map(m => [m.name, m.name]))}
       {!project && select('project', t('list.projects'), (catalog?.projects ?? []).map(p => [String(p.id), p.name]))}
       {select('since', t('list.time'), [7, 30, 90].map(days => [new Date(new Date().setHours(0, 0, 0, 0) - (days - 1) * 86400000).toISOString(), t('list.updated', { days })]))}
     </div>

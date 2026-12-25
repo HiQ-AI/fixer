@@ -31,6 +31,8 @@ type Server struct {
 
 	setupMu    sync.Mutex
 	setupToken string
+
+	notifyWG sync.WaitGroup
 }
 
 func New(svc *core.Service, cfg Config, cfgPath string, web fs.FS, version string) *Server {
@@ -118,7 +120,18 @@ func (s *Server) Run(ctx context.Context, listen string) error {
 	case <-ctx.Done():
 		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return srv.Shutdown(shut)
+		err := srv.Shutdown(shut)
+		done := make(chan struct{})
+		go func() {
+			s.notifyWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-shut.Done():
+			log.Printf("warn: timed out waiting for pending notifications")
+		}
+		return err
 	}
 }
 
@@ -222,6 +235,27 @@ func safeNotice(n core.Notice) core.Notice {
 	return n
 }
 
+var notifyBackoffs = []time.Duration{0, 100 * time.Millisecond, 500 * time.Millisecond}
+
+func retrySend(ctx context.Context, fn func() error) error {
+	var err error
+	for i, wait := range notifyBackoffs {
+		if i > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if err = fn(); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
 func (s *Server) notify(notices []core.Notice) {
 	if len(notices) == 0 {
 		return
@@ -229,7 +263,9 @@ func (s *Server) notify(notices []core.Notice) {
 	cfg := s.config()
 	dt := s.dingtalk()
 	base := s.BaseURL()
+	s.notifyWG.Add(1)
 	go func() {
+		defer s.notifyWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		for _, n := range notices {
@@ -238,13 +274,17 @@ func (s *Server) notify(notices []core.Notice) {
 			title := noticeTitle(n)
 			if dt != nil && cfg.DingTalk.AgentID != 0 && n.To.DingTalkUserID != "" {
 				md := fmt.Sprintf("### %s\n\n%s\n\n%s", title, noticeFrom(n), n.Body)
-				if err := dt.workNotice(ctx, n.To.DingTalkUserID, title, md, link); err != nil {
-					log.Printf("dingtalk notice %s to %s: %v", n.Ref, n.To.Name, err)
+				if err := retrySend(ctx, func() error {
+					return dt.workNotice(ctx, n.To.DingTalkUserID, title, md, link)
+				}); err != nil {
+					log.Printf("warn: dingtalk notice %s to %s failed after retries: %v", n.Ref, n.To.Name, err)
 				}
 			}
 			if cfg.Webhook.URL != "" {
-				if err := s.postWebhook(ctx, cfg.Webhook.URL, n, title, link); err != nil {
-					log.Printf("webhook %s to %s: %v", n.Ref, n.To.Name, err)
+				if err := retrySend(ctx, func() error {
+					return s.postWebhook(ctx, cfg.Webhook.URL, n, title, link)
+				}); err != nil {
+					log.Printf("warn: webhook %s to %s failed after retries: %v", n.Ref, n.To.Name, err)
 				}
 			}
 		}
@@ -260,6 +300,7 @@ func noticeTitle(n core.Notice) string {
 		"escalate":      "催了两次没回",
 		"escalate_wait": "等人追了两次没回",
 		"finished":      "已完成",
+		"cancelled":     "已作废",
 		"chased":        "催办",
 		"returned":      "被交回",
 		"awaited":       "在等你",
@@ -273,6 +314,8 @@ func noticeFrom(n core.Notice) string {
 		return "回查时间到了"
 	case "finished":
 		return n.From + " 完成"
+	case "cancelled":
+		return n.From + " 作废"
 	case "chased":
 		return n.From + " 催办"
 	case "escalate_wait":

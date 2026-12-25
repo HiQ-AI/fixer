@@ -58,7 +58,7 @@ func (v viewer) hide(ts []Task) {
 		if v.sees(t) {
 			continue
 		}
-		t.Title, t.Result, t.WaitingFor, t.LastRecord = HiddenTitle, "", "", nil
+		t.Title, t.Description, t.Result, t.WaitingFor, t.LastRecord = HiddenTitle, "", "", "", nil
 		for j := range t.Stages {
 			t.Stages[j].Result = ""
 		}

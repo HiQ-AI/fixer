@@ -9,7 +9,7 @@ export function PersonInput(props: { value: string; onChange: (v: string) => voi
     <>
       <Input id={props.id} list={list} value={props.value} placeholder={props.placeholder} autoComplete="off" onChange={(e) => props.onChange(e.target.value)} />
       <datalist id={list}>
-        {members.filter((m) => !m.disabled && m.kind !== "service").map((m) => (
+        {members.filter((m) => !m.disabled && m.kind !== "human").map((m) => (
           <option key={m.id} value={m.name} />
         ))}
       </datalist>

@@ -34,7 +34,7 @@ export type Criterion = {
   checked_at?: string
 }
 
-export type TaskState = "open" | "waiting" | "done"
+export type TaskState = "open" | "waiting" | "done" | "cancelled"
 
 export type Task = {
   id: number
@@ -42,6 +42,7 @@ export type Task = {
   project_id: number
   project: string
   title: string
+  description?: string
   template?: string
   requester: string
   stage: number
@@ -69,6 +70,7 @@ export type Task = {
   updated_at: string
   done_at?: string
   returned_at?: string
+  cancelled_at?: string
 }
 
 export type TaskBrief = {
@@ -122,7 +124,7 @@ export type Template = { id: number; name: string; category: string; stages: str
 
 export type Board = { project: Project; columns: string[]; tasks: Task[] }
 
-export type Token = { id: number; member_id: number; label: string; created_at: string; last_used_at?: string }
+export type Token = { id: number; member_id: number; label: string; created_at: string; last_used_at?: string; expires_at?: string }
 
 export type Providers = { dingtalk: boolean; corp_id: string; oidc: string; needs_setup: boolean }
 

@@ -1,20 +1,22 @@
-import { Link, NavLink, Outlet } from "react-router"
-import { LayoutDashboard, Users, Building2, FolderKanban, Hourglass, Inbox, LogOut, Plus, Settings, UserCog } from "lucide-react"
+import { Link, NavLink, Outlet, useLocation } from "react-router"
+import { LayoutDashboard, ListTodo, Users, Building2, FolderKanban, Hourglass, Inbox, LogOut, Plus, Settings, UserCog } from "lucide-react"
+import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { BrandMark } from "@/components/brand"
 import { Avatar } from "@/components/member"
 import { NewTaskDialog } from "@/components/new-task-dialog"
 import { t } from "@/i18n"
-import { post, showError } from "@/lib/api"
+import { get, post, showError } from "@/lib/api"
 import { SessionProvider, useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 
-function Nav({ mobile }: { mobile?: boolean }) {
+function Nav({ mobile, unread = 0 }: { mobile?: boolean; unread?: number }) {
   const { me } = useSession()
   const items = [
     { to: "/", icon: LayoutDashboard, label: t("nav.overview"), end: true },
-    { to: "/mine", icon: Inbox, label: t("nav.mine") },
+    { to: "/mine", icon: Inbox, label: t("nav.mine"), badge: unread },
+    { to: "/tasks", icon: ListTodo, label: t("nav.tasks") },
     { to: "/team", icon: Users, label: t("nav.team") },
     { to: "/office", icon: Building2, label: t("nav.office") },
     { to: "/projects", icon: FolderKanban, label: t("nav.projects") },
@@ -23,14 +25,14 @@ function Nav({ mobile }: { mobile?: boolean }) {
   ]
   return (
     <nav className={cn(mobile ? "grid auto-cols-fr grid-flow-col" : "flex items-center gap-0.5")}>
-      {items.map(({ to, icon: Icon, label, end }) => (
+      {items.map(({ to, icon: Icon, label, end, badge }) => (
         <NavLink
           key={to}
           to={to}
           end={end}
           className={({ isActive }) =>
             cn(
-              "transition-colors",
+              "relative transition-colors",
               mobile
                 ? "flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] font-medium"
                 : "inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-sm font-medium",
@@ -44,6 +46,11 @@ function Nav({ mobile }: { mobile?: boolean }) {
         >
           <Icon className={mobile ? "size-5" : "size-4"} />
           {label}
+          {!!badge && badge > 0 && (
+            <span className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] leading-4 font-semibold text-white tabular-nums">
+              {badge > 99 ? "99+" : badge}
+            </span>
+          )}
         </NavLink>
       ))}
     </nav>
@@ -86,6 +93,18 @@ function UserMenu() {
 
 function Frame() {
   const { handlerUrl } = useSession()
+  const { pathname } = useLocation()
+  const [unread, setUnread] = useState(0)
+  useEffect(() => {
+    let alive = true
+    const refresh = () => get<{ unread: number }>("/api/notices/unread").then((r) => alive && setUnread(r.unread)).catch(() => {})
+    refresh()
+    window.addEventListener("fixer:notices-updated", refresh)
+    return () => {
+      alive = false
+      window.removeEventListener("fixer:notices-updated", refresh)
+    }
+  }, [pathname])
   return (
     <div className="min-h-dvh pb-[calc(4rem+env(safe-area-inset-bottom))] lg:pb-0">
       <header className="sticky top-0 z-30 border-b bg-background/80 backdrop-blur-md">
@@ -95,7 +114,7 @@ function Frame() {
             {t("app.name")}
           </Link>
           <div className="hidden lg:block">
-            <Nav />
+            <Nav unread={unread} />
           </div>
           <div className="ml-auto flex items-center gap-2">
             {handlerUrl && <a className="text-sm" href={handlerUrl}>Handler ↗</a>}
@@ -115,7 +134,7 @@ function Frame() {
         <Outlet />
       </main>
       <div className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">
-        <Nav mobile />
+        <Nav mobile unread={unread} />
       </div>
     </div>
   )

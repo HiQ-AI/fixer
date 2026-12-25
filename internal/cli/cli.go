@@ -74,7 +74,7 @@ func (a *app) root() *cobra.Command {
 		return err
 	}}, a.doctorCmd(), a.skillCmd())
 	root.AddCommand(a.serveCmd(), a.loginCmd(), a.whoCmd(), a.logoutCmd(), a.newCmd(), a.passCmd(), a.rejectCmd(), a.waitCmd(), a.logCmd(),
-		a.doneCmd(), a.returnCmd(), a.reopenCmd(), a.assignCmd(), a.claimCmd(), a.checkCmd(), a.readyCmd(), a.noticesCmd(), a.showCmd(), a.listCmd(),
+		a.doneCmd(), a.cancelCmd(), a.returnCmd(), a.reopenCmd(), a.assignCmd(), a.claimCmd(), a.checkCmd(), a.readyCmd(), a.noticesCmd(), a.showCmd(), a.listCmd(),
 		a.projectCmd(), a.templateCmd(), a.membersCmd(), a.adminCmd(), a.hookCmd(), a.primeCmd(), a.setupCmd(),
 		a.confidentialCmd(), a.editCmd())
 	return root
@@ -268,6 +268,8 @@ func (a *app) newCmd() *cobra.Command {
 	f.StringVar(&in.From, "from", "", "task where this work was discovered")
 	f.StringArrayVar(&in.AC, "ac", nil, "acceptance criterion (repeatable)")
 	f.StringVar(&in.Due, "due", "", "due date, set once: 2006-01-02 or \"2006-01-02 15:04\"")
+	f.StringVar(&in.Description, "body", "", "task description body")
+	f.StringVar(&in.Description, "desc", "", "same as --body")
 	f.BoolVar(&in.Confidential, "confidential", false, "mark the task confidential")
 	return cmd
 }
@@ -287,26 +289,35 @@ func (a *app) confidentialCmd() *cobra.Command {
 }
 
 func (a *app) editCmd() *cobra.Command {
-	var title string
+	var title, body, expectedUpdatedAt string
 	var ac []string
 	cmd := &cobra.Command{
-		Use:   "edit <task> [--title <new title>] [--ac <criterion>]...",
-		Short: "Change a task's title or replace its acceptance criteria; allowed for whoever can move the task",
+		Use:   "edit <task> [--title <new title>] [--body <description>] [--ac <criterion>]...",
+		Short: "Change a task's title, description, or acceptance criteria; allowed for whoever can move the task",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body := map[string]any{}
+			req := map[string]any{}
 			if cmd.Flags().Changed("title") {
-				body["title"] = title
+				req["title"] = title
+			}
+			if cmd.Flags().Changed("body") || cmd.Flags().Changed("desc") {
+				req["description"] = body
 			}
 			if cmd.Flags().Changed("ac") {
-				body["ac"] = ac
+				req["ac"] = ac
 			}
-			return a.actionRef("edit", args[0], body)
+			if expectedUpdatedAt != "" {
+				req["expected_updated_at"] = expectedUpdatedAt
+			}
+			return a.actionRef("edit", args[0], req)
 		},
 	}
 	cmd.Flags().StringVar(&title, "title", "", "new title")
-	cmd.Flags().StringArrayVar(&ac, "ac", nil, "new acceptance criterion (repeatable); replaces all criteria and clears ticks")
-	cmd.MarkFlagsOneRequired("title", "ac")
+	cmd.Flags().StringVar(&body, "body", "", "new description body")
+	cmd.Flags().StringVar(&body, "desc", "", "same as --body")
+	cmd.Flags().StringArrayVar(&ac, "ac", nil, "new acceptance criterion (repeatable); keeps ticks on unchanged texts")
+	cmd.Flags().StringVar(&expectedUpdatedAt, "if-updated-at", "", "optimistic lock against current updated_at")
+	cmd.MarkFlagsOneRequired("title", "body", "desc", "ac")
 	return cmd
 }
 
@@ -450,6 +461,17 @@ func (a *app) doneCmd() *cobra.Command {
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.actionRef("done", args[0], map[string]string{"result": optArg(args, 1)})
+		},
+	}
+}
+
+func (a *app) cancelCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "cancel <task> <reason>",
+		Short: "Cancel/void a task without counting it as completed",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return a.actionRef("cancel", args[0], map[string]string{"reason": args[1]})
 		},
 	}
 }
@@ -673,7 +695,7 @@ func (a *app) listCmd() *cobra.Command {
 	f.StringVar(&requester, "requester", "", "requester")
 	f.StringVar(&requester, "creator", "", "same as --requester")
 	f.StringVar(&waitingOn, "waiting-on", "", "person being waited on")
-	f.StringVar(&state, "state", "active", "open, waiting, done, active, or all")
+	f.StringVar(&state, "state", "active", "open, waiting, done, cancelled, active, or all")
 	f.StringVar(&search, "search", "", "match text in the title and task content")
 	f.IntVar(&limit, "limit", 0, "max rows")
 	return cmd

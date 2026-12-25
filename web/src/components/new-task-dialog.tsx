@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Textarea } from "@/components/ui/textarea"
 import { PersonInput } from "@/components/person-input"
 import { t } from "@/i18n"
 import { get, post, showError } from "@/lib/api"
@@ -19,15 +20,22 @@ type Mode = "single" | "stages" | "template"
 type Row = { name: string; who: string }
 
 export function NewTaskDialog(props: { project?: string; parent?: string; from?: string; trigger: ReactNode; onCreated?: (t: Task) => void }) {
-  const { me } = useSession()
+  const { me, members } = useSession()
+  const defaultAssignee = () => {
+    if (me.kind !== "human") return me.name
+    const owned = members.find((m) => !m.disabled && m.kind === "agent" && m.owner_id === me.id)
+    if (owned) return owned.name
+    return members.find((m) => !m.disabled && m.kind === "agent")?.name ?? ""
+  }
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
   const [templates, setTemplates] = useState<Template[]>([])
   const [project, setProject] = useState(props.project ?? "")
   const [title, setTitle] = useState("")
+  const [description, setDescription] = useState("")
   const [mode, setMode] = useState<Mode>("single")
-  const [to, setTo] = useState(me.name)
+  const [to, setTo] = useState(defaultAssignee)
   const [rows, setRows] = useState<Row[]>([{ name: "", who: "" }])
   const [template, setTemplate] = useState("")
   const [ac, setAc] = useState<string[]>([])
@@ -66,6 +74,7 @@ export function NewTaskDialog(props: { project?: string; parent?: string; from?:
       const body: Record<string, unknown> = {
         project,
         title,
+        description,
         due,
         parent,
         from,
@@ -83,6 +92,7 @@ export function NewTaskDialog(props: { project?: string; parent?: string; from?:
       toast.success(t("new.created", { ref: task.ref }))
       setOpen(false)
       setTitle("")
+      setDescription("")
       setAc([])
       setConfidential(false)
       if (props.onCreated) props.onCreated(task)
@@ -122,6 +132,10 @@ export function NewTaskDialog(props: { project?: string; parent?: string; from?:
           <div className="grid gap-2">
             <Label htmlFor="nt-title">{t("new.name")}</Label>
             <Input id="nt-title" className="h-10 text-base" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="nt-desc">{t("new.description")}</Label>
+            <Textarea id="nt-desc" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
           </div>
           <div className="grid gap-3 rounded-lg border bg-muted/30 p-3">
           <Tabs value={mode} onValueChange={(v) => switchMode(v as Mode)}>

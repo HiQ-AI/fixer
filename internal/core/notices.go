@@ -43,7 +43,7 @@ func (s *Service) noticeRows(ctx context.Context, a Actor, page NoticePage, orde
 	if err != nil {
 		return page, err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT n.id, n.kind, n.task_id, t.title, t.confidential, t.requester_id, t.waiting_on_id, n.from_name, n.body, n.at
+	rows, err := s.DB.QueryContext(ctx, `SELECT n.id, n.kind, n.task_id, t.title, t.confidential, t.requester_id, t.waiting_on_id, n.from_name, n.body, n.at, n.read_at
 FROM notices n JOIN tasks t ON t.id = n.task_id WHERE n.member_id = ?`+order, a.ID, first, second)
 	if err != nil {
 		return page, err
@@ -58,14 +58,16 @@ FROM notices n JOIN tasks t ON t.id = n.task_id WHERE n.member_id = ?`+order, a.
 	for rows.Next() {
 		var n Notice
 		var at string
+		var readAt sql.NullString
 		var confidential bool
 		var requesterID int64
 		var waitingOn sql.NullInt64
-		if err := rows.Scan(&n.ID, &n.Kind, &n.TaskID, &n.Title, &confidential, &requesterID, &waitingOn, &n.From, &n.Body, &at); err != nil {
+		if err := rows.Scan(&n.ID, &n.Kind, &n.TaskID, &n.Title, &confidential, &requesterID, &waitingOn, &n.From, &n.Body, &at, &readAt); err != nil {
 			return page, err
 		}
 		n.Ref = s.Ref(n.TaskID)
 		n.At = parseTS(at)
+		n.ReadAt = parseNullTS(readAt)
 		n.Confidential = confidential
 		idx := len(page.Items)
 		page.Items = append(page.Items, n)
@@ -109,4 +111,30 @@ FROM notices n JOIN tasks t ON t.id = n.task_id WHERE n.member_id = ?`+order, a.
 		}
 	}
 	return page, nil
+}
+
+func (s *Service) UnreadNoticeCount(ctx context.Context, a Actor) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM notices WHERE member_id = ? AND read_at IS NULL`, a.ID).Scan(&n)
+	return n, err
+}
+
+func (s *Service) MarkNoticesRead(ctx context.Context, a Actor, ids []int64, all bool) error {
+	stamp := ts(now())
+	if all {
+		_, err := s.DB.ExecContext(ctx, `UPDATE notices SET read_at = ? WHERE member_id = ? AND read_at IS NULL`, stamp, a.ID)
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	marks := make([]string, len(ids))
+	args := make([]any, 0, len(ids)+2)
+	args = append(args, stamp, a.ID)
+	for i, id := range ids {
+		marks[i] = "?"
+		args = append(args, id)
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE notices SET read_at = ? WHERE member_id = ? AND read_at IS NULL AND id IN (`+strings.Join(marks, ",")+`)`, args...)
+	return err
 }

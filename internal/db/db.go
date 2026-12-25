@@ -34,6 +34,10 @@ func Open(dir string) (*sql.DB, error) {
 }
 
 func migrate(d *sql.DB) error {
+	if _, err := d.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer d.Exec(`PRAGMA foreign_keys = ON`)
 	if _, err := d.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)`); err != nil {
 		return err
 	}
