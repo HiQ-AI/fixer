@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/HiQ-AI/fixer/internal/core"
 )
 
 func TestLocalCommands(t *testing.T) {
@@ -74,5 +78,31 @@ func TestHookStopActiveSkipsLoop(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Fatalf("expected empty stdout, got %q", out.String())
+	}
+}
+
+func TestFormatShowsOpenNextCheckAt(t *testing.T) {
+	at := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
+	want := "回查 " + fmtTime(at)
+	tk := core.Task{
+		Ref:         "FX-1",
+		Title:       "测试任务",
+		Project:     "日常",
+		Requester:   "翠丝",
+		Assignee:    "阿拓",
+		State:       "open",
+		Stages:      []core.Stage{{Idx: 0, Assignee: "阿拓"}},
+		NextCheckAt: &at,
+	}
+	if head := taskHead(tk, true); !strings.Contains(head, want) {
+		t.Fatalf("expected taskHead to include %q, got %q", want, head)
+	}
+	if ctx := taskContext(tk); !strings.Contains(ctx, want) {
+		t.Fatalf("expected taskContext to include %q, got %q", want, ctx)
+	}
+	var buf bytes.Buffer
+	printTask(&buf, core.TaskDetail{Task: tk})
+	if !strings.Contains(buf.String(), want) {
+		t.Fatalf("expected printTask to include %q, got %q", want, buf.String())
 	}
 }
