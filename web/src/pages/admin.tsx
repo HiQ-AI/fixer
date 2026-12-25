@@ -20,7 +20,7 @@ import { PersonInput } from "@/components/person-input"
 import { Avatar } from "@/components/member"
 import { cn } from "@/lib/utils"
 import { t } from "@/i18n"
-import { api, get, post, showError } from "@/lib/api"
+import { api, get, post, showError, useLoad } from "@/lib/api"
 import { fmtTime } from "@/lib/format"
 import { useSession } from "@/lib/session"
 import type { ConfigView, Member, Token } from "@/lib/types"
@@ -554,6 +554,47 @@ function ConfigForm() {
   )
 }
 
+function ProjectsTab() {
+  const { data, reload } = useLoad<{ projects: { id: number; name: string; category: string; owner: string; goal: string; done: number; total: number }[] }>("/api/projects")
+  const [name, setName] = useState("")
+  const [category, setCategory] = useState("")
+  const [goal, setGoal] = useState("")
+  const create = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!name.trim()) return
+    post("/api/projects", { name: name.trim(), category: category.trim(), goal: goal.trim() })
+      .then(() => {
+        setName("")
+        setCategory("")
+        setGoal("")
+        toast.success(t("admin.saved"))
+        reload()
+      })
+      .catch(showError)
+  }
+  return (
+    <div className="grid gap-5">
+      <form onSubmit={create} className="grid gap-3 rounded-xl border bg-card p-4 sm:grid-cols-[1fr_10rem_1fr_auto]">
+        <Input placeholder={t("projects.name")} value={name} onChange={(e) => setName(e.target.value)} />
+        <Input placeholder={t("projects.category")} value={category} onChange={(e) => setCategory(e.target.value)} />
+        <Input placeholder={t("projects.goal")} value={goal} onChange={(e) => setGoal(e.target.value)} />
+        <Button type="submit" disabled={!name.trim()}>{t("projects.new")}</Button>
+      </form>
+      <div className="divide-y overflow-hidden rounded-xl border bg-card">
+        {(data?.projects ?? []).map((p) => (
+          <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+            <div className="grid min-w-0 gap-0.5">
+              <span className="font-medium">{p.name}{p.category && <span className="ml-2 text-xs font-normal text-muted-foreground">{p.category}</span>}</span>
+              {p.goal && <span className="text-xs text-muted-foreground">{p.goal}</span>}
+            </div>
+            <span className="text-xs tabular-nums text-muted-foreground">{p.done}/{p.total}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function AdminPage() {
   const { me } = useSession()
   const [token, setToken] = useState("")
@@ -565,12 +606,18 @@ export function AdminPage() {
           <TabsTrigger value="members" className="h-9 flex-none px-0 pb-2 text-[15px] data-[state=active]:font-semibold">
             {t("admin.members")}
           </TabsTrigger>
+          <TabsTrigger value="projects" className="h-9 flex-none px-0 pb-2 text-[15px] data-[state=active]:font-semibold">
+            {t("projects.list")}
+          </TabsTrigger>
           <TabsTrigger value="config" className="h-9 flex-none px-0 pb-2 text-[15px] data-[state=active]:font-semibold">
             {t("admin.config")}
           </TabsTrigger>
         </TabsList>
         <TabsContent value="members">
           <Members onToken={setToken} />
+        </TabsContent>
+        <TabsContent value="projects">
+          <ProjectsTab />
         </TabsContent>
         <TabsContent value="config">
           <ConfigForm />

@@ -420,7 +420,7 @@ function TaskContent() {
     <div className="grid min-w-0 grid-cols-1 gap-6 [overflow-wrap:anywhere]">
       <header className="grid gap-4">
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-          <Link className="transition-colors hover:text-foreground" to={`/projects/${encodeURIComponent(d.project)}`}>
+          <Link className="transition-colors hover:text-foreground" to={`/tasks?project=${d.project_id}`}>
             {d.project}
           </Link>
           <ChevronRight className="size-3.5 opacity-50" />
