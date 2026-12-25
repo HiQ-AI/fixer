@@ -118,6 +118,118 @@ func TestWave2DescriptionCancelIdempotencyAndOptimisticLock(t *testing.T) {
 	}
 }
 
+func TestReassignResetsEscalationAndChaseWindow(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	// Reproduces FX-1630: chase old assignee -> reassign -> 1st chase to new assignee must NOT escalate,
+	// 2nd chase after >=24h MUST escalate.
+	task, _, err := f.svc.NewTask(ctx, f.agentA, NewTaskInput{
+		Project: "日常",
+		Title:   "改派误计回归单",
+		To:      "agentB",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Date(2026, 12, 18, 1, 0, 0, 0, time.UTC)
+	if _, err := f.svc.DB.ExecContext(ctx, `UPDATE stages SET entered_at = ? WHERE task_id = ? AND idx = 0`, ts(t0), task.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate chase to previous assignee (agentB) at t0+3m.
+	if err := writeRecord(ctx, f.svc.DB, f.agentA, rec{subject: "task", subjectID: task.ID, kind: "contacted", content: "催原经办"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.DB.ExecContext(ctx, `UPDATE records SET at = ? WHERE subject = 'task' AND subject_id = ? AND kind = 'contacted'`, ts(t0.Add(3*time.Minute)), task.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reassign current stage to agentC; entered_at must advance.
+	reassigned, _, err := f.svc.Assign(ctx, f.agentA, task.ID, "agentC", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reassigned.Stages[0].EnteredAt == nil || !reassigned.Stages[0].EnteredAt.After(t0.Add(3*time.Minute)) {
+		t.Fatalf("expected reassigned stage entered_at to reset after old chase, got %+v", reassigned.Stages[0].EnteredAt)
+	}
+
+	// 1st chase to new assignee (even immediately after reassignment) must notify (not deduped by old assignee's chase)
+	// and must NOT trigger escalation in Ready or Sweep.
+	_, notices1, err := f.svc.Log(ctx, f.agentA, task.ID, "首催现任", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notices1) != 1 || notices1[0].Kind != "chased" || notices1[0].To.ID != f.agentC.ID {
+		t.Fatalf("expected 1st chase notice to new assignee agentC, got %+v", notices1)
+	}
+	ready1, err := f.svc.Ready(ctx, f.agentA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range ready1 {
+		if it.Task.ID == task.ID && it.Reason == "escalate" {
+			t.Fatalf("1st chase after reassignment must NOT escalate in Ready")
+		}
+	}
+	swept1, err := f.svc.Sweep(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range swept1 {
+		if n.TaskID == task.ID && n.Kind == "escalate" {
+			t.Fatalf("1st chase after reassignment must NOT escalate in Sweep")
+		}
+	}
+
+	// Move 1st chase back 25h (keeping it >= reassigned entered_at by backdating entered_at accordingly)
+	// so the 2nd chase satisfies the >=24h spacing requirement.
+	newEntered := now().Add(-26 * time.Hour)
+	chase1At := now().Add(-25 * time.Hour)
+	if _, err := f.svc.DB.ExecContext(ctx, `UPDATE stages SET entered_at = ? WHERE task_id = ? AND idx = 0`, ts(newEntered), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.DB.ExecContext(ctx, `UPDATE records SET at = ? WHERE subject = 'task' AND subject_id = ? AND kind = 'contacted' AND content = '首催现任'`, ts(chase1At), task.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2nd chase to new assignee after >=24h MUST escalate in both Ready and Sweep.
+	_, notices2, err := f.svc.Log(ctx, f.agentA, task.ID, "二催现任", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notices2) != 1 || notices2[0].Kind != "chased" {
+		t.Fatalf("expected 2nd chase notice, got %+v", notices2)
+	}
+	ready2, err := f.svc.Ready(ctx, f.agentA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundReady := false
+	for _, it := range ready2 {
+		if it.Task.ID == task.ID && it.Reason == "escalate" {
+			foundReady = true
+		}
+	}
+	if !foundReady {
+		t.Fatalf("expected escalate in Ready after 2nd chase >=24h on new assignee")
+	}
+	swept2, err := f.svc.Sweep(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSweep := false
+	for _, n := range swept2 {
+		if n.TaskID == task.ID && n.Kind == "escalate" {
+			foundSweep = true
+		}
+	}
+	if !foundSweep {
+		t.Fatalf("expected escalate notice in Sweep after 2nd chase >=24h on new assignee")
+	}
+}
+
 func TestTokenExpiryThrottleAndRevokeAudit(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
