@@ -946,8 +946,12 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 		switch {
 		case t.State == "done":
 		case a.ID != t.AssigneeID:
+			since := now().Add(-ChaseAfter)
+			if ea := t.Stages[t.Stage].EnteredAt; ea != nil && ea.After(since) {
+				since = *ea
+			}
 			var recent int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM records WHERE subject = 'task' AND subject_id = ? AND kind = 'contacted' AND actor_id = ? AND at >= ?`, t.ID, a.ID, ts(now().Add(-ChaseAfter))).Scan(&recent); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM records WHERE subject = 'task' AND subject_id = ? AND kind = 'contacted' AND actor_id = ? AND at >= ?`, t.ID, a.ID, ts(since)).Scan(&recent); err != nil {
 				return nil, err
 			}
 			if recent > 0 {
@@ -1071,6 +1075,14 @@ func (s *Service) Assign(ctx context.Context, a Actor, id int64, to, stage strin
 			return nil, err
 		}
 		if idx == t.Stage {
+			if prev.AssigneeID != m.ID && (t.State == "open" || t.State == "waiting") {
+				if err := leaveStage(ctx, tx, t, idx); err != nil {
+					return nil, err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE stages SET entered_at = ? WHERE task_id = ? AND idx = ?`, ts(now()), t.ID, idx); err != nil {
+					return nil, err
+				}
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET claimed_as = '', returned_at = NULL WHERE id = ?`, t.ID); err != nil {
 				return nil, err
 			}
