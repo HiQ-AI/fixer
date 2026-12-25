@@ -1,24 +1,24 @@
-import { Link, NavLink, Outlet } from "react-router"
-import { LayoutDashboard, Users, Building2, FolderKanban, Hourglass, Inbox, LogOut, Plus, Settings, UserCog } from "lucide-react"
+import { Link, NavLink, Outlet, useLocation } from "react-router"
+import { Bell, LayoutDashboard, ListTodo, LogOut, Plus, Settings, UserCog } from "lucide-react"
+import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { BrandMark } from "@/components/brand"
 import { Avatar } from "@/components/member"
 import { NewTaskDialog } from "@/components/new-task-dialog"
 import { t } from "@/i18n"
-import { post, showError } from "@/lib/api"
+import { get, post, showError } from "@/lib/api"
+import { fmtTime } from "@/lib/format"
 import { SessionProvider, useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
+
+type NoticeItem = { id: number; ref: string; title: string; body: string; at: string; from: string; read_at?: string }
 
 function Nav({ mobile }: { mobile?: boolean }) {
   const { me } = useSession()
   const items = [
     { to: "/", icon: LayoutDashboard, label: t("nav.overview"), end: true },
-    { to: "/mine", icon: Inbox, label: t("nav.mine") },
-    { to: "/team", icon: Users, label: t("nav.team") },
-    { to: "/office", icon: Building2, label: t("nav.office") },
-    { to: "/projects", icon: FolderKanban, label: t("nav.projects") },
-    { to: "/waits", icon: Hourglass, label: t("nav.waits") },
+    { to: "/tasks", icon: ListTodo, label: t("nav.tasks") },
     ...(me.is_admin ? [{ to: "/admin", icon: Settings, label: t("nav.admin") }] : []),
   ]
   return (
@@ -30,10 +30,10 @@ function Nav({ mobile }: { mobile?: boolean }) {
           end={end}
           className={({ isActive }) =>
             cn(
-              "transition-colors",
+              "relative transition-colors",
               mobile
                 ? "flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] font-medium"
-                : "inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-sm font-medium",
+                : "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium",
               isActive
                 ? mobile
                   ? "text-primary"
@@ -47,6 +47,103 @@ function Nav({ mobile }: { mobile?: boolean }) {
         </NavLink>
       ))}
     </nav>
+  )
+}
+
+function NoticeBell() {
+  const { pathname } = useLocation()
+  const [unread, setUnread] = useState(0)
+  const [open, setOpen] = useState(false)
+  const [items, setItems] = useState<NoticeItem[]>([])
+  const [loaded, setLoaded] = useState(false)
+
+  const refreshUnread = () =>
+    get<{ unread: number }>("/api/notices/unread")
+      .then((r) => setUnread(r.unread))
+      .catch(() => {})
+
+  useEffect(() => {
+    refreshUnread()
+    window.addEventListener("fixer:notices-updated", refreshUnread)
+    return () => window.removeEventListener("fixer:notices-updated", refreshUnread)
+  }, [pathname])
+
+  const loadList = () =>
+    get<{ items: NoticeItem[] }>("/api/notices?offset=0")
+      .then((r) => {
+        setItems(r.items ?? [])
+        setLoaded(true)
+      })
+      .catch(showError)
+
+  const markAllRead = (e: React.MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    post("/api/notices/read", { all: true })
+      .then(() => {
+        setUnread(0)
+        setItems((prev) => prev.map((x) => ({ ...x, read_at: x.read_at ?? new Date().toISOString() })))
+        window.dispatchEvent(new Event("fixer:notices-updated"))
+      })
+      .catch(showError)
+  }
+
+  return (
+    <DropdownMenu
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o)
+        if (o) loadList()
+      }}
+    >
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="relative" aria-label={t("list.notices")}>
+          <Bell className="size-4" />
+          {unread > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] leading-4 font-semibold text-white tabular-nums">
+              {unread > 99 ? "99+" : unread}
+            </span>
+          )}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-80 max-w-[calc(100vw-2rem)] p-0 sm:w-96">
+        <div className="flex items-center justify-between border-b px-3 py-2">
+          <span className="text-sm font-semibold">
+            {t("list.notices")}
+            {unread > 0 && <span className="ml-1.5 text-xs font-normal text-muted-foreground">({unread})</span>}
+          </span>
+          {unread > 0 && (
+            <button type="button" onClick={markAllRead} className="text-xs font-medium text-primary hover:underline">
+              {t("notices.markAllRead")}
+            </button>
+          )}
+        </div>
+        <div className="max-h-96 overflow-y-auto">
+          {!loaded ? (
+            <p className="px-3 py-6 text-center text-xs text-muted-foreground">…</p>
+          ) : items.length === 0 ? (
+            <p className="px-3 py-6 text-center text-xs text-muted-foreground">{t("list.empty")}</p>
+          ) : (
+            items.map((row) => (
+              <DropdownMenuItem key={row.id} asChild className="cursor-pointer rounded-none border-b px-3 py-2.5 last:border-b-0">
+                <Link to={`/tasks/${row.ref}`} className="flex flex-col items-start gap-1">
+                  <div className="flex w-full items-center gap-1.5 text-sm font-medium">
+                    {!row.read_at && <span className="size-2 shrink-0 rounded-full bg-primary" />}
+                    <span className="shrink-0 font-mono text-xs text-muted-foreground">{row.ref}</span>
+                    <span className="min-w-0 flex-1 truncate">{row.title}</span>
+                  </div>
+                  <div className="flex w-full items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span className="truncate">{row.from}</span>
+                    <span className="shrink-0 tabular-nums">{fmtTime(row.at)}</span>
+                  </div>
+                  {row.body && <p className="line-clamp-2 w-full text-xs text-muted-foreground">{row.body}</p>}
+                </Link>
+              </DropdownMenuItem>
+            ))
+          )}
+        </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
@@ -98,7 +195,11 @@ function Frame() {
             <Nav />
           </div>
           <div className="ml-auto flex items-center gap-2">
-            {handlerUrl && <a className="text-sm" href={handlerUrl}>Handler ↗</a>}
+            {handlerUrl && (
+              <a className="text-sm text-muted-foreground hover:text-foreground" href={handlerUrl}>
+                Handler ↗
+              </a>
+            )}
             <NewTaskDialog
               trigger={
                 <Button size="sm" aria-label={t("nav.new")}>
@@ -107,6 +208,7 @@ function Frame() {
                 </Button>
               }
             />
+            <NoticeBell />
             <UserMenu />
           </div>
         </div>

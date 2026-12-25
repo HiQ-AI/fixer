@@ -33,12 +33,12 @@ export function Days<T extends { at: string }>({ rows, children }: { rows: T[]; 
 
 type Page = { rows: Task[]; reasons?: Record<number, ReadyItem['reason']>; counts: Record<string, number>; total: number }
 
-export function TaskBrowser({ scope = '', project = '', assignee = '', children }: {
-  scope?: string; project?: string; assignee?: string; children?: (tasks: Task[], done: boolean) => ReactNode
+export function TaskBrowser({ scope = '', project = '', assignee = '', state: initialState = '', search: initialSearch = '', children }: {
+  scope?: string; project?: string; assignee?: string; state?: string; search?: string; children?: (tasks: Task[], done: boolean) => ReactNode
 }) {
   const { members } = useSession()
-  const { data: catalog } = useLoad<{ projects: Project[] }>(project ? null : '/api/projects')
-  const [filters, set] = useState({ scope, project, assignee, offset: 0, state: scope === 'waits' ? 'waiting' : 'active', search: '', since: '' })
+  const { data: catalog } = useLoad<{ projects: Project[] }>('/api/projects')
+  const [filters, set] = useState({ scope, project, assignee, offset: 0, state: initialState || (scope === 'waits' ? 'waiting' : 'active'), search: initialSearch, since: '' })
   const change = (key: string, value: string) => set({ ...filters, offset: 0, [key]: value })
   const { data } = useLoad<Page>('/api/task-page?' + new URLSearchParams({ ...filters, offset: String(filters.offset) }))
   function select(key: 'assignee' | 'project' | 'since', label: string, choices: [string, string][]) {
@@ -47,19 +47,20 @@ export function TaskBrowser({ scope = '', project = '', assignee = '', children 
       <SelectContent><SelectItem value="all">{label}</SelectItem>{choices.map(([value, text]) => <SelectItem key={value} value={value}>{text}</SelectItem>)}</SelectContent>
     </Select>
   }
-  const states = scope === 'waits' ? ['waiting', 'late'] : ['active', 'late', 'open', 'waiting', 'done']
-  const labels: Record<string, string> = { active: t('overview.active'), late: t('overview.late'), open: t('state.open'), waiting: t('state.waiting'), done: t('board.done') }
+  const states = scope === 'waits' ? ['waiting', 'late'] : ['active', 'late', 'open', 'waiting', 'done', 'cancelled']
+  const labels: Record<string, string> = { active: t('overview.active'), late: t('overview.late'), open: t('state.open'), waiting: t('state.waiting'), done: t('board.done'), cancelled: t('board.cancelled') }
+  const showProjectFilter = (catalog?.projects.length ?? 0) >= 2
   return <div className="grid min-w-0 grid-cols-1 gap-4">
     <div className="flex flex-wrap gap-2">
       {states.map(state => <Button key={state} size="sm" variant={filters.state === state ? 'default' : 'outline'} aria-pressed={filters.state === state} onClick={() => change('state', state)}>{labels[state]} {data?.counts[state]}</Button>)}
     </div>
     <div className="flex flex-wrap gap-2">
       <Input type="search" className="min-w-40 flex-1" placeholder={t('list.search')} aria-label={t('list.search')} value={filters.search} onChange={e => change('search', e.target.value)} />
-      {!assignee && scope !== 'mine' && select('assignee', t('list.assignee'), members.filter(m => !m.disabled && m.kind !== 'service').map(m => [m.name, m.name]))}
-      {!project && select('project', t('list.projects'), (catalog?.projects ?? []).map(p => [String(p.id), p.name]))}
+      {scope !== 'mine' && select('assignee', t('list.assignee'), members.filter(m => !m.disabled && m.kind !== 'human').map(m => [m.name, m.name]))}
+      {showProjectFilter && select('project', t('list.projects'), (catalog?.projects ?? []).map(p => [String(p.id), p.name]))}
       {select('since', t('list.time'), [7, 30, 90].map(days => [new Date(new Date().setHours(0, 0, 0, 0) - (days - 1) * 86400000).toISOString(), t('list.updated', { days })]))}
     </div>
-    {!data ? <Loading /> : children ? children(data.rows, filters.state === 'done') : <TaskList tasks={data.rows.map(row => data.reasons ? { ...row, reason: data.reasons[row.id] } : row)} />}
+    {!data ? <Loading /> : children ? children(data.rows, filters.state === 'done') : <TaskList tasks={data.rows.map(row => data.reasons ? { ...row, reason: data.reasons[row.id] } : row)} showProject={showProjectFilter} />}
     {data && <Pager offset={filters.offset} total={data.total} change={offset => set({ ...filters, offset })} />}
   </div>
 }

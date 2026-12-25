@@ -14,12 +14,13 @@ type TaskPage struct {
 }
 
 func (s *Service) TaskPage(ctx context.Context, a Actor, f TaskFilter, scope, state, since string, offset int) (TaskPage, error) {
-	page := TaskPage{Counts: map[string]int{"active": 0, "open": 0, "waiting": 0, "done": 0, "late": 0}}
+	page := TaskPage{Counts: map[string]int{"active": 0, "open": 0, "waiting": 0, "done": 0, "cancelled": 0, "late": 0}}
 	where, args, err := s.taskWhere(ctx, a, f)
 	if err != nil {
 		return page, err
 	}
 	switch scope {
+	case "", "all":
 	case "mine":
 		where += ` AND cs.assignee_id=?`
 		args = append(args, a.ID)
@@ -47,7 +48,7 @@ func (s *Service) TaskPage(ctx context.Context, a Actor, f TaskFilter, scope, st
 		args = append(args, since)
 	}
 	stamp := ts(now())
-	rows, err := s.DB.QueryContext(ctx, `SELECT t.state, count(*),count(CASE WHEN t.state <> 'done' AND t.due_at < ? THEN 1 END) FROM tasks t JOIN stages cs ON cs.task_id=t.id AND cs.idx=t.stage WHERE `+where+` GROUP BY t.state`, append([]any{stamp}, args...)...)
+	rows, err := s.DB.QueryContext(ctx, `SELECT t.state, count(*), count(CASE WHEN t.state IN ('open','waiting') AND t.due_at < ? THEN 1 END) FROM tasks t JOIN stages cs ON cs.task_id=t.id AND cs.idx=t.stage WHERE `+where+` GROUP BY t.state`, append([]any{stamp}, args...)...)
 	if err != nil {
 		return page, err
 	}
@@ -70,15 +71,17 @@ func (s *Service) TaskPage(ctx context.Context, a Actor, f TaskFilter, scope, st
 	order := `t.due_at IS NULL,t.due_at,t.id DESC`
 	switch state {
 	case "active":
-		where += ` AND t.state<>'done'`
+		where += ` AND t.state IN ('open','waiting')`
 	case "late":
-		where += ` AND t.state<>'done' AND t.due_at<?`
+		where += ` AND t.state IN ('open','waiting') AND t.due_at<?`
 		args = append(args, stamp)
-	case "open", "waiting", "done":
+	case "open", "waiting", "done", "cancelled":
 		where += ` AND t.state=?`
 		args = append(args, state)
 		if state == "done" {
 			order = `t.done_at DESC,t.id DESC`
+		} else if state == "cancelled" {
+			order = `t.cancelled_at DESC,t.id DESC`
 		} else if state == "waiting" {
 			order = `t.chase_from,t.id`
 		}

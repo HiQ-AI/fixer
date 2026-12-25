@@ -68,6 +68,7 @@ type Token struct {
 	Label      string     `json:"label"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 }
 
 type Project struct {
@@ -134,6 +135,7 @@ type Task struct {
 	ProjectID        int64       `json:"project_id"`
 	Project          string      `json:"project"`
 	Title            string      `json:"title"`
+	Description      string      `json:"description"`
 	Template         string      `json:"template,omitempty"`
 	RequesterID      int64       `json:"requester_id"`
 	Requester        string      `json:"requester"`
@@ -169,6 +171,7 @@ type Task struct {
 	UpdatedAt        time.Time   `json:"updated_at"`
 	DoneAt           *time.Time  `json:"done_at,omitempty"`
 	ReturnedAt       *time.Time  `json:"returned_at,omitempty"`
+	CancelledAt      *time.Time  `json:"cancelled_at,omitempty"`
 }
 
 type Record struct {
@@ -218,8 +221,9 @@ type Notice struct {
 	Title        string    `json:"title"`
 	From         string    `json:"from"`
 	Body         string    `json:"body"`
-	At           time.Time `json:"at"`
-	Confidential bool      `json:"-"`
+	At           time.Time  `json:"at"`
+	ReadAt       *time.Time `json:"read_at,omitempty"`
+	Confidential bool       `json:"-"`
 }
 
 func (t *Task) Brief() TaskBrief {

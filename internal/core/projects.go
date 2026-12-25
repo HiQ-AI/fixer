@@ -11,7 +11,7 @@ import (
 
 const projectSelect = `SELECT p.id, p.name, p.category, p.owner_id, o.name, p.goal, p.created_at,
   (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.state = 'done'),
-  (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id)
+  (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.state <> 'cancelled')
 FROM projects p JOIN members o ON o.id = p.owner_id`
 
 func scanProject(sc interface{ Scan(...any) error }) (Project, error) {
@@ -134,7 +134,7 @@ func (s *Service) ProjectBoard(ctx context.Context, a Actor, ref string) (Board,
 		return b, err
 	}
 	b.Project = p
-	b.Tasks, err = s.loadTasks(ctx, s.DB, `t.project_id = ? ORDER BY t.state = 'done', t.id DESC`, p.ID)
+	b.Tasks, err = s.loadTasks(ctx, s.DB, `t.project_id = ? ORDER BY t.state IN ('done','cancelled'), t.id DESC`, p.ID)
 	if err != nil {
 		return b, err
 	}

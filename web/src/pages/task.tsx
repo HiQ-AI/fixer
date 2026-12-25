@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react"
 import { Link, useParams } from "react-router"
 import {
   ArrowRightLeft,
+  Ban,
   Check,
   CheckCheck,
   ChevronRight,
@@ -13,6 +14,7 @@ import {
   Eye,
   EyeOff,
   MessageSquarePlus,
+  Pencil,
   RotateCcw,
   Search,
   Undo2,
@@ -40,7 +42,7 @@ import { fmtDur, fmtTime, stageSeconds } from "@/lib/format"
 import type { Task, TaskBrief, TaskDetail } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-type Field = { key: string; label: string; kind: "text" | "person" | "stage"; required?: boolean; initial?: string }
+type Field = { key: string; label: string; kind: "text" | "person" | "stage" | "number" | "input"; required?: boolean; initial?: string }
 
 function ActionDialog(props: {
   task: Task
@@ -56,14 +58,26 @@ function ActionDialog(props: {
   const init = () => Object.fromEntries(props.fields.map((f) => [f.key, f.initial ?? ""]))
   const [v, setV] = useState<Record<string, string>>(init)
   const earlier = props.task.stages.filter((s) => s.idx < props.task.stage)
-  const submit = () =>
-    post(`/api/tasks/${props.task.ref}/${props.action}`, v)
+  const submit = () => {
+    const payload: Record<string, unknown> = {}
+    for (const f of props.fields) {
+      const val = v[f.key] ?? ""
+      if (f.kind === "number") {
+        if (val.trim() !== "") payload[f.key] = Number(val)
+      } else if (f.kind === "input") {
+        if (val.trim() !== "") payload[f.key] = val.trim()
+      } else {
+        payload[f.key] = val
+      }
+    }
+    return post(`/api/tasks/${props.task.ref}/${props.action}`, payload)
       .then(() => {
         toast.success(props.title)
         setOpen(false)
         props.onDone()
       })
       .catch(showError)
+  }
   const ready = props.fields.every((f) => !f.required || v[f.key]?.trim())
   return (
     <Dialog
@@ -88,6 +102,8 @@ function ActionDialog(props: {
             <div key={f.key} className="grid gap-2">
               <Label>{f.label}</Label>
               {f.kind === "text" && <Textarea value={v[f.key]} onChange={(e) => setV({ ...v, [f.key]: e.target.value })} rows={3} />}
+              {f.kind === "input" && <input className="flex h-9 w-full rounded-md border bg-transparent px-3 py-1 text-sm shadow-xs" value={v[f.key]} onChange={(e) => setV({ ...v, [f.key]: e.target.value })} />}
+              {f.kind === "number" && <input type="number" min={0} max={100} className="flex h-9 w-full rounded-md border bg-transparent px-3 py-1 text-sm shadow-xs" value={v[f.key]} onChange={(e) => setV({ ...v, [f.key]: e.target.value })} />}
               {f.kind === "person" && <PersonInput value={v[f.key]} onChange={(x) => setV({ ...v, [f.key]: x })} />}
               {f.kind === "stage" && (
                 <Select value={v[f.key]} onValueChange={(x) => setV({ ...v, [f.key]: x })}>
@@ -116,15 +132,80 @@ function ActionDialog(props: {
   )
 }
 
+function EditTaskDialog({ task, onDone }: { task: Task; onDone: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [title, setTitle] = useState(task.title)
+  const [description, setDescription] = useState(task.description ?? "")
+  const [acText, setAcText] = useState(task.criteria.map((c) => c.text).join("\n"))
+  const submit = () =>
+    post(`/api/tasks/${task.ref}/edit`, {
+      title: title.trim(),
+      description,
+      ac: acText.split("\n").map((s) => s.trim()).filter(Boolean),
+      expected_updated_at: task.updated_at,
+    })
+      .then(() => {
+        toast.success(t("action.edit"))
+        setOpen(false)
+        onDone()
+      })
+      .catch(showError)
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o)
+        if (o) {
+          setTitle(task.title)
+          setDescription(task.description ?? "")
+          setAcText(task.criteria.map((c) => c.text).join("\n"))
+        }
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button size="sm" variant="outline">
+          <Pencil />
+          {t("action.edit")}
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t("action.edit")}</DialogTitle>
+        </DialogHeader>
+        <div className="grid gap-4">
+          <div className="grid gap-2">
+            <Label>{t("field.title")}</Label>
+            <input className="flex h-9 w-full rounded-md border bg-transparent px-3 py-1 text-sm shadow-xs" value={title} onChange={(e) => setTitle(e.target.value)} />
+          </div>
+          <div className="grid gap-2">
+            <Label>{t("field.description")}</Label>
+            <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={5} />
+          </div>
+          <div className="grid gap-2">
+            <Label>{t("field.acLines")}</Label>
+            <Textarea value={acText} onChange={(e) => setAcText(e.target.value)} rows={4} />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button onClick={submit} disabled={!title.trim()}>
+            {t("common.save")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function Actions({ task, onDone }: { task: Task; onDone: () => void }) {
   const last = task.stage === task.stages.length - 1
   const next = task.stages[task.stage + 1]
   const prev = task.stages[task.stage - 1]
-  if (task.state === "done") {
+  if (task.state === "done" || task.state === "cancelled") {
     return (
       <div className="flex flex-wrap gap-2">
         <ActionDialog task={task} action="reopen" title={t("action.reopen")} icon={<RotateCcw />} fields={[{ key: "reason", label: t("field.reason"), kind: "text" }]} onDone={onDone} />
         <ActionDialog task={task} action="log" title={t("action.log")} icon={<MessageSquarePlus />} fields={[{ key: "content", label: t("field.content"), kind: "text", required: true }]} onDone={onDone} />
+        <EditTaskDialog task={task} onDone={onDone} />
       </div>
     )
   }
@@ -181,12 +262,35 @@ function Actions({ task, onDone }: { task: Task; onDone: () => void }) {
           fields={[
             { key: "on", label: t("field.waitOn"), kind: "person" },
             { key: "for", label: t("field.waitFor"), kind: "text", required: true },
+            { key: "next", label: t("field.next"), kind: "input" },
           ]}
           onDone={onDone}
         />
       )}
-      <ActionDialog task={task} action="log" title={t("action.log")} icon={<MessageSquarePlus />} fields={[{ key: "content", label: t("field.content"), kind: "text", required: true }]} onDone={onDone} />
+      <ActionDialog
+        task={task}
+        action="log"
+        title={t("action.log")}
+        icon={<MessageSquarePlus />}
+        fields={[
+          { key: "content", label: t("field.content"), kind: "text", required: true },
+          { key: "progress", label: t("field.progress"), kind: "number" },
+          { key: "next", label: t("field.next"), kind: "input" },
+        ]}
+        onDone={onDone}
+      />
       <ActionDialog task={task} action="assign" title={t("action.assign")} icon={<UserRoundPen />} fields={[{ key: "to", label: t("field.to"), kind: "person", required: true }]} onDone={onDone} />
+      <EditTaskDialog task={task} onDone={onDone} />
+      <ActionDialog
+        task={task}
+        action="cancel"
+        title={t("action.cancel")}
+        variant="destructive"
+        triggerClassName="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
+        icon={<Ban />}
+        fields={[{ key: "reason", label: t("field.reason"), kind: "text", required: true }]}
+        onDone={onDone}
+      />
       <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => post(`/api/tasks/${task.ref}/confidential`, { confidential: !task.confidential }).then(onDone).catch(showError)}>
         {task.confidential ? <Eye /> : <EyeOff />}
         {task.confidential ? t("task.confidentialOff") : t("task.confidentialOn")}
@@ -278,6 +382,7 @@ const kindTone: Record<string, string> = {
   sent_back: "bg-destructive/10 text-destructive",
   returned: "bg-destructive/10 text-destructive",
   closed: "bg-success/12 text-success",
+  cancelled: "bg-muted text-muted-foreground",
   concluded: "bg-success/12 text-success",
   checked: "bg-success/12 text-success",
   passed: "bg-primary/10 text-primary",
@@ -315,7 +420,7 @@ function TaskContent() {
     <div className="grid min-w-0 grid-cols-1 gap-6 [overflow-wrap:anywhere]">
       <header className="grid gap-4">
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-          <Link className="transition-colors hover:text-foreground" to={`/projects/${encodeURIComponent(d.project)}`}>
+          <Link className="transition-colors hover:text-foreground" to={`/tasks?project=${d.project_id}`}>
             {d.project}
           </Link>
           <ChevronRight className="size-3.5 opacity-50" />
@@ -405,6 +510,11 @@ function TaskContent() {
 
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="grid min-w-0 grid-cols-1 content-start gap-4">
+          {d.description && (
+            <Section title={t("task.description")}>
+              <p className="text-sm whitespace-pre-wrap leading-relaxed">{d.description}</p>
+            </Section>
+          )}
           {d.stages.length > 1 && (
             <Section title={t("task.stages")}>
               <Trail task={d} />
