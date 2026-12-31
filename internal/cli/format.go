@@ -21,6 +21,7 @@ var kindWord = map[string]string{
 var noticeWord = map[string]string{
 	"turn": "轮到你", "accept": "待你验收", "sent_back": "被退回", "chase": "该追了", "escalate": "催了两次没回",
 	"escalate_wait": "等人追了两次没回", "finished": "已完成", "cancelled": "已作废", "chased": "催办", "returned": "被交回", "awaited": "在等你",
+	"wait_answered": "待回已答复", "mentioned": "@了你",
 }
 
 var readyReasonWord = map[string]string{
@@ -121,6 +122,8 @@ func taskHead(t core.Task, wait bool) string {
 	}
 	if wait && t.State == "waiting" {
 		b.WriteString("  " + core.WaitText(t))
+	} else if wait && len(t.Waits) > 0 {
+		fmt.Fprintf(&b, "  待回 %d 条", len(t.Waits))
 	}
 	if t.ChildrenTotal > 0 {
 		fmt.Fprintf(&b, "  子任务 %d/%d", t.ChildrenDone, t.ChildrenTotal)
@@ -196,6 +199,24 @@ func printTask(w io.Writer, d core.TaskDetail) {
 				fmt.Fprintf(w, "  → %s", st.Result)
 			}
 			fmt.Fprintln(w)
+		}
+	}
+	if len(t.Waits) > 0 {
+		fmt.Fprintln(w, "\n待回")
+		for _, tw := range t.Waits {
+			who := ""
+			if tw.On != "" {
+				who = " @" + tw.On
+			}
+			lock := ""
+			if tw.Blocking {
+				lock = " [锁单]"
+			}
+			chase := ""
+			if tw.ChaseAt != nil {
+				chase = "｜回查 " + fmtTime(*tw.ChaseAt)
+			}
+			fmt.Fprintf(w, " W#%d%s %s%s%s\n", tw.ID, who, tw.What, lock, chase)
 		}
 	}
 	if len(t.Criteria) > 0 {

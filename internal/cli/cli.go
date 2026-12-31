@@ -254,7 +254,12 @@ func (a *app) newCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a.emit(raw, func() { fmt.Fprintln(a.out, "已创建", taskLine(t)) })
+			a.emit(raw, func() {
+				fmt.Fprintln(a.out, "已创建", taskLine(t))
+				for _, w := range t.Warnings {
+					fmt.Fprintf(os.Stderr, "提示：%s\n", w)
+				}
+			})
 			return nil
 		},
 	}
@@ -338,7 +343,12 @@ func (a *app) actionRef(name, ref string, body any) error {
 	if err != nil {
 		return err
 	}
-	a.emit(raw, func() { fmt.Fprintln(a.out, actionLine(t)) })
+	a.emit(raw, func() {
+		fmt.Fprintln(a.out, actionLine(t))
+		for _, w := range t.Warnings {
+			fmt.Fprintf(os.Stderr, "提示：%s\n", w)
+		}
+	})
 	return nil
 }
 
@@ -372,31 +382,41 @@ func (a *app) rejectCmd() *cobra.Command {
 
 func (a *app) waitCmd() *cobra.Command {
 	var on, next string
+	var block bool
+	var replaceID int64
 	cmd := &cobra.Command{
 		Use:   "wait <task> <what> --on <member>",
-		Short: "Mark the task as waiting on a member; they get a notice and see it in fixer ready",
+		Short: "Ask a member for something without locking the whole task (pass --block to lock)",
 		Example: `  fixer wait FX-12 "原始数据表" --on 王五 --next "2026-12-08 10:00"
-  fixer wait FX-12 "客户：盖章合同" --next "2026-12-08 10:00"   # only when no member can provide it`,
+  fixer wait FX-12 "审批 Handler 489" --on 阿拓 --replace 3
+  fixer wait FX-12 "客户：盖章合同" --block --next "2026-12-08 10:00"`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body := map[string]string{"on": on, "for": args[1]}
+			body := map[string]any{"on": on, "for": args[1], "blocking": block}
 			if next != "" {
 				body["next"] = next
+			}
+			if cmd.Flags().Changed("replace") {
+				body["replace_id"] = replaceID
 			}
 			return a.actionRef("wait", args[0], body)
 		},
 	}
-	cmd.Flags().StringVar(&on, "on", "", "member being waited on; recommended, they get a notice and see the task in fixer ready")
+	cmd.Flags().StringVar(&on, "on", "", "member being waited on; they get a notice and see it in fixer ready")
 	cmd.Flags().StringVar(&next, "next", "", "when to check back: 2006-01-02 or \"2006-01-02 15:04\" (default: 24h from now)")
+	cmd.Flags().BoolVar(&block, "block", false, "lock the whole task as waiting (default: parallel non-blocking wait)")
+	cmd.Flags().Int64Var(&replaceID, "replace", 0, "update an existing open wait item id in place (e.g. W#3 -> 3)")
 	return cmd
 }
 
 func (a *app) logCmd() *cobra.Command {
 	var due, next string
 	var progress int
+	var waitID int64
+	var mentions []string
 	cmd := &cobra.Command{
 		Use:   "log <task> <content>",
-		Short: "Record progress, or chase the assignee (they get a notice)",
+		Short: "Record progress, answer a wait item, or mention members on the task",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			body := map[string]any{"content": args[1]}
@@ -406,6 +426,12 @@ func (a *app) logCmd() *cobra.Command {
 			if cmd.Flags().Changed("progress") {
 				body["progress"] = progress
 			}
+			if cmd.Flags().Changed("wait") {
+				body["wait_id"] = waitID
+			}
+			if len(mentions) > 0 {
+				body["mentions"] = mentions
+			}
 			if cmd.Flags().Changed("due") {
 				body["due"] = due
 			}
@@ -414,6 +440,8 @@ func (a *app) logCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&next, "next", "", "next check-back time (waiting task: assignee; open task: requester)")
 	cmd.Flags().IntVar(&progress, "progress", 0, "progress percentage, 0-100")
+	cmd.Flags().Int64Var(&waitID, "wait", 0, "resolve a specific open wait item id (e.g. W#3 -> 3)")
+	cmd.Flags().StringArrayVar(&mentions, "mention", nil, "notify a member on this task (repeatable; inline @name also works)")
 	cmd.Flags().StringVar(&due, "due", "", "")
 	cmd.Flags().MarkHidden("due")
 	return cmd
@@ -578,7 +606,11 @@ func (a *app) readyCmd() *cobra.Command {
 				}
 				reasons := make(map[int64][]string, len(items))
 				for _, it := range items {
-					reasons[it.ID] = append(reasons[it.ID], readyReasonWord[it.Reason])
+					label := readyReasonWord[it.Reason]
+					if it.WaitID != nil {
+						label += fmt.Sprintf("[W#%d]", *it.WaitID)
+					}
+					reasons[it.ID] = append(reasons[it.ID], label)
 				}
 				for _, it := range items {
 					if r, ok := reasons[it.ID]; ok {

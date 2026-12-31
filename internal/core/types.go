@@ -129,6 +129,23 @@ type TaskBrief struct {
 	Depth     int    `json:"depth,omitempty"`
 }
 
+type TaskWait struct {
+	ID         int64      `json:"id"`
+	TaskID     int64      `json:"task_id,omitempty"`
+	OnMemberID *int64     `json:"on_member_id,omitempty"`
+	On         string     `json:"on,omitempty"`
+	What       string     `json:"what"`
+	Blocking   bool       `json:"blocking"`
+	ChaseFrom  *time.Time `json:"-"`
+	ChaseAt    *time.Time `json:"chase_at,omitempty"`
+	AskedByID  int64      `json:"asked_by_id"`
+	AskedBy    string     `json:"asked_by,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+	ResolvedBy string     `json:"resolved_by,omitempty"`
+	Resolution string     `json:"resolution,omitempty"`
+}
+
 type Task struct {
 	ID               int64       `json:"id"`
 	Ref              string      `json:"ref"`
@@ -148,6 +165,8 @@ type Task struct {
 	WaitingOnID      *int64      `json:"waiting_on_id,omitempty"`
 	WaitingOn        string      `json:"waiting_on,omitempty"`
 	WaitingFor       string      `json:"waiting_for,omitempty"`
+	Waits            []TaskWait  `json:"waits,omitempty"`
+	Warnings         []string    `json:"warnings,omitempty"`
 	ChaseFrom        *time.Time  `json:"-"`
 	ChaseAt          *time.Time  `json:"chase_at,omitempty"`
 	NextCheckAt      *time.Time  `json:"next_check_at,omitempty"`
@@ -211,6 +230,7 @@ type ReadyItem struct {
 	Task
 	Reason string `json:"reason"`
 	Action string `json:"action"`
+	WaitID *int64 `json:"wait_id,omitempty"`
 }
 
 type Notice struct {

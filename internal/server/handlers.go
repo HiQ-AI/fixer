@@ -492,24 +492,22 @@ func (s *Server) reject(r *http.Request, a core.Actor, id int64) (core.Task, []c
 }
 
 func (s *Server) wait(r *http.Request, a core.Actor, id int64) (core.Task, []core.Notice, error) {
-	var in struct {
-		On   string `json:"on"`
-		For  string `json:"for"`
-		Next string `json:"next"`
-	}
+	var in core.WaitInput
 	if err := readJSON(r, &in); err != nil {
 		return core.Task{}, nil, err
 	}
-	return s.svc.Wait(r.Context(), a, id, in.On, in.For, in.Next)
+	return s.svc.WaitWithOpts(r.Context(), a, id, in)
 }
 
 func (s *Server) log(r *http.Request, a core.Actor, id int64) (core.Task, []core.Notice, error) {
 	var in struct {
-		Content     string  `json:"content"`
-		Due         *string `json:"due"`
-		Next        string  `json:"next"`
-		NextCheckAt string  `json:"next_check_at"`
-		Progress    *int    `json:"progress"`
+		Content     string   `json:"content"`
+		Due         *string  `json:"due"`
+		Next        string   `json:"next"`
+		NextCheckAt string   `json:"next_check_at"`
+		Progress    *int     `json:"progress"`
+		WaitID      *int64   `json:"wait_id"`
+		Mentions    []string `json:"mentions"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		return core.Task{}, nil, err
@@ -524,7 +522,13 @@ func (s *Server) log(r *http.Request, a core.Actor, id int64) (core.Task, []core
 		}
 		next = in.NextCheckAt
 	}
-	return s.svc.Log(r.Context(), a, id, in.Content, next, in.Progress)
+	return s.svc.LogWithOpts(r.Context(), a, id, core.LogInput{
+		Content:  in.Content,
+		Next:     next,
+		Progress: in.Progress,
+		WaitID:   in.WaitID,
+		Mentions: in.Mentions,
+	})
 }
 
 func (s *Server) done(r *http.Request, a core.Actor, id int64) (core.Task, []core.Notice, error) {

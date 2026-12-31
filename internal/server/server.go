@@ -304,6 +304,8 @@ func noticeTitle(n core.Notice) string {
 		"chased":        "催办",
 		"returned":      "被交回",
 		"awaited":       "在等你",
+		"wait_answered": "待回已答复",
+		"mentioned":     "@了你",
 	}[n.Kind]
 	return prefix + "：" + n.Ref + " " + n.Title
 }
@@ -328,6 +330,10 @@ func noticeFrom(n core.Notice) string {
 		return n.From + " 交回"
 	case "awaited":
 		return n.From + " 在等你"
+	case "wait_answered":
+		return n.From + " 已答复待回项"
+	case "mentioned":
+		return n.From + " @了你"
 	default:
 		return n.From + " 交来"
 	}

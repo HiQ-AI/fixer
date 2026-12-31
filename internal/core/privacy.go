@@ -44,6 +44,11 @@ func (v viewer) sees(t *Task) bool {
 	if t.WaitingOnID != nil {
 		ids = append(ids, *t.WaitingOnID)
 	}
+	for _, w := range t.Waits {
+		if w.OnMemberID != nil {
+			ids = append(ids, *w.OnMemberID)
+		}
+	}
 	for _, id := range ids {
 		if id == v.a.ID || v.owners[id] == v.a.ID {
 			return true
@@ -58,7 +63,7 @@ func (v viewer) hide(ts []Task) {
 		if v.sees(t) {
 			continue
 		}
-		t.Title, t.Description, t.Result, t.WaitingFor, t.LastRecord = HiddenTitle, "", "", "", nil
+		t.Title, t.Description, t.Result, t.WaitingFor, t.Waits, t.Warnings, t.LastRecord = HiddenTitle, "", "", "", nil, nil, nil
 		for j := range t.Stages {
 			t.Stages[j].Result = ""
 		}
