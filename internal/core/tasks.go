@@ -135,6 +135,9 @@ FROM stages s JOIN members m ON m.id = s.assignee_id WHERE s.task_id IN (`+in+`)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.loadOpenWaits(ctx, q, ids, index, tasks); err != nil {
+		return nil, err
+	}
 	for i := range tasks {
 		t := &tasks[i]
 		cur := t.Stages[t.Stage]
@@ -364,10 +367,20 @@ func (s *Service) NewTask(ctx context.Context, a Actor, in NewTaskInput) (Task, 
 		if err != nil {
 			return err
 		}
+		if parentID != nil && len(assignees) > 0 {
+			ws, werr := s.parentDuplicateWarnings(ctx, tx, a, *parentID, id, assignees[0])
+			if werr != nil {
+				return werr
+			}
+			task.Warnings = ws
+		}
 		if !task.Blocked {
 			notices = turnNotice(task, assignees[0], a, "")
 		}
-		return saveNotices(ctx, tx, notices)
+		if err := saveNotices(ctx, tx, notices); err != nil {
+			return err
+		}
+		return nil
 	})
 	return task, notices, err
 }
@@ -629,6 +642,9 @@ func (s *Service) Pass(ctx context.Context, a Actor, id int64, result, to string
 		if err := enterStage(ctx, tx, t, next); err != nil {
 			return nil, err
 		}
+		if err := closeOpenWaits(ctx, tx, t.ID, a.ID, "已交接至下一环节"); err != nil {
+			return nil, err
+		}
 		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "passed", from: intp(cur), to: intp(next), content: content}); err != nil {
 			return nil, err
 		}
@@ -654,6 +670,9 @@ func (s *Service) finish(ctx context.Context, tx *sql.Tx, a Actor, t *Task, resu
 		kind, word, noticeKind, returnedAt = "returned", " 已交回", "returned", n
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'done', result = ?, done_at = ?, returned_at = ?, waiting_on_id = NULL, waiting_for = '', chase_from = NULL, next_check_at = NULL WHERE id = ?`, result, n, returnedAt, t.ID); err != nil {
+		return nil, err
+	}
+	if err := closeOpenWaits(ctx, tx, t.ID, a.ID, "任务已结束"); err != nil {
 		return nil, err
 	}
 	if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: kind, from: from, content: result}); err != nil {
@@ -741,6 +760,9 @@ func (s *Service) Return(ctx context.Context, a Actor, id int64, reason string) 
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'open', waiting_on_id = NULL, waiting_for = '', chase_from = NULL, next_check_at = NULL, claimed_as = '', returned_at = ? WHERE id = ?`, ts(now()), t.ID); err != nil {
+			return nil, err
+		}
+		if err := closeOpenWaits(ctx, tx, t.ID, a.ID, "任务已交回"); err != nil {
 			return nil, err
 		}
 		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "returned", to: intp(t.Stage), content: text + "｜交回 " + r.Name}); err != nil {
@@ -844,6 +866,9 @@ func (s *Service) Reject(ctx context.Context, a Actor, id int64, reason, toStage
 		if err := enterStage(ctx, tx, t, target); err != nil {
 			return nil, err
 		}
+		if err := closeOpenWaits(ctx, tx, t.ID, a.ID, "已退回上一环节"); err != nil {
+			return nil, err
+		}
 		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "sent_back", from: intp(cur), to: intp(target), content: reason}); err != nil {
 			return nil, err
 		}
@@ -878,21 +903,27 @@ func WaitText(t Task) string {
 }
 
 func (s *Service) Wait(ctx context.Context, a Actor, id int64, on, what, next string) (Task, []Notice, error) {
-	what = strings.TrimSpace(what)
+	return s.WaitWithOpts(ctx, a, id, WaitInput{On: on, What: what, Next: next, Blocking: true})
+}
+
+func (s *Service) WaitWithOpts(ctx context.Context, a Actor, id int64, in WaitInput) (Task, []Notice, error) {
+	what := strings.TrimSpace(in.What)
 	if what == "" {
 		return Task{}, nil, BadRequest("reason_required", "要写清在等什么")
 	}
-	from, note, err := s.chaseFrom(next)
+	from, note, err := s.chaseFrom(in.Next)
 	if err != nil {
 		return Task{}, nil, err
 	}
-	return s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+	var warnings []string
+	task, notices, err := s.control(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
 		if err := s.requireOpen(t); err != nil {
 			return nil, err
 		}
+		on := strings.TrimSpace(in.On)
 		var onID *int64
 		var notices []Notice
-		if strings.TrimSpace(on) != "" {
+		if on != "" {
 			m, err := assignableMemberByName(ctx, tx, on)
 			if err != nil {
 				return nil, err
@@ -905,25 +936,73 @@ func (s *Service) Wait(ctx context.Context, a Actor, id int64, on, what, next st
 				notices = []Notice{{To: m, Kind: "awaited", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: what, Confidential: t.Confidential}}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'waiting', waiting_on_id = ?, waiting_for = ?, chase_from = ?, chase_notified_at = NULL, next_check_at = NULL WHERE id = ?`, onID, what, ts(from), t.ID); err != nil {
+		var waitID int64
+		recBody := formatWaitLabel(on, what) + note
+		if in.Blocking {
+			recBody += "｜锁单"
+		}
+		if in.ReplaceID != nil {
+			var existingTask int64
+			err := tx.QueryRowContext(ctx, `SELECT task_id FROM task_waits WHERE id = ? AND resolved_at IS NULL`, *in.ReplaceID).Scan(&existingTask)
+			if isNoRows(err) || (err == nil && existingTask != t.ID) {
+				return nil, BadRequest("wait_not_found", "待回项 %s 不存在或已关闭", waitRef(*in.ReplaceID))
+			}
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE task_waits SET on_member_id = ?, what = ?, blocking = ?, chase_from = ?, chase_notified_at = NULL, asked_by_id = ? WHERE id = ?`,
+				nullID(onID), what, boolInt(in.Blocking), ts(from), a.ID, *in.ReplaceID); err != nil {
+				return nil, err
+			}
+			waitID = *in.ReplaceID
+			recBody = waitRef(waitID) + " 已更新：" + recBody
+		} else {
+			if onID != nil {
+				for _, ew := range t.Waits {
+					if ew.OnMemberID != nil && *ew.OnMemberID == *onID {
+						warnings = append(warnings, fmt.Sprintf("本单已有给 @%s 的未闭环待回项 %s；如为更新同一审批/请求，下次可直接传 --replace %d 原位刷新", on, waitRef(ew.ID), ew.ID))
+						break
+					}
+				}
+			}
+			res, err := tx.ExecContext(ctx, `INSERT INTO task_waits (task_id, on_member_id, what, blocking, chase_from, asked_by_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				t.ID, nullID(onID), what, boolInt(in.Blocking), ts(from), a.ID, ts(now()))
+			if err != nil {
+				return nil, err
+			}
+			waitID, err = res.LastInsertId()
+			if err != nil {
+				return nil, err
+			}
+			recBody = waitRef(waitID) + " " + recBody
+		}
+		if err := syncLegacyWait(ctx, tx, t.ID); err != nil {
 			return nil, err
 		}
-		return notices, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "waiting", content: WaitText(Task{WaitingOn: on, WaitingFor: what}) + note})
+		return notices, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "waiting", content: recBody})
 	})
+	if err == nil {
+		task.Warnings = warnings
+	}
+	return task, notices, err
 }
 
 func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next string, progress *int) (Task, []Notice, error) {
-	content = strings.TrimSpace(content)
+	return s.LogWithOpts(ctx, a, id, LogInput{Content: content, Next: next, Progress: progress})
+}
+
+func (s *Service) LogWithOpts(ctx context.Context, a Actor, id int64, in LogInput) (Task, []Notice, error) {
+	content := strings.TrimSpace(in.Content)
 	if content == "" {
 		return Task{}, nil, BadRequest("content_required", "记录内容不能为空")
 	}
-	if progress != nil && (*progress < 0 || *progress > 100) {
+	if in.Progress != nil && (*in.Progress < 0 || *in.Progress > 100) {
 		return Task{}, nil, BadRequest("invalid_progress", "进度在 0 到 100 之间")
 	}
 	var nextAt *time.Time
 	var err error
-	if strings.TrimSpace(next) != "" {
-		nextAt, err = s.parseDue(next)
+	if strings.TrimSpace(in.Next) != "" {
+		nextAt, err = s.parseDue(in.Next)
 		if err != nil {
 			return Task{}, nil, err
 		}
@@ -934,7 +1013,8 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 		from = nextAt.Add(-ChaseAfter)
 		note = "｜回查 " + nextAt.In(s.Loc).Format("2006-01-02 15:04")
 	}
-	return s.mutate(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
+	var warnings []string
+	task, notices, err := s.mutate(ctx, a, id, func(tx *sql.Tx, t *Task) ([]Notice, error) {
 		v, err := viewerFrom(ctx, tx, a)
 		if err != nil {
 			return nil, err
@@ -956,24 +1036,85 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 				return nil, BadRequest("not_waiting", "已结束的任务不能设回查时间")
 			}
 		}
-		if progress != nil {
+		if in.Progress != nil {
 			if err := requireControl(ctx, tx, a, t); err != nil {
 				return nil, err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET progress = ? WHERE id = ?`, *progress, t.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET progress = ? WHERE id = ?`, *in.Progress, t.ID); err != nil {
 				return nil, err
 			}
-			note += "｜进度 " + strconv.Itoa(*progress) + "%"
+			note += "｜进度 " + strconv.Itoa(*in.Progress) + "%"
 		}
 		if setOpenNext {
 			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET next_check_at = ? WHERE id = ?`, ts(*nextAt), t.ID); err != nil {
 				return nil, err
 			}
 		}
-		kind := "progress"
+		// Resolve matching open wait (explicit --wait or single open wait on actor).
 		var notices []Notice
+		notified := map[int64]bool{}
+		answeredWait := false
+		var targetWait *TaskWait
+		if in.WaitID != nil {
+			for i := range t.Waits {
+				if t.Waits[i].ID == *in.WaitID {
+					targetWait = &t.Waits[i]
+					break
+				}
+			}
+			if targetWait == nil {
+				return nil, BadRequest("wait_not_found", "待回项 %s 不存在或已关闭", waitRef(*in.WaitID))
+			}
+			allowed := a.IsAdmin || a.ID == targetWait.AskedByID || a.ID == t.AssigneeID || a.ID == t.RequesterID
+			if !allowed && targetWait.OnMemberID != nil {
+				allowed = a.ID == *targetWait.OnMemberID || v.owners[*targetWait.OnMemberID] == a.ID
+			}
+			if !allowed {
+				return nil, Forbidden("只有待回对象、发起人、负责人、其归属人或管理员可关闭待回项 %s", waitRef(*in.WaitID))
+			}
+		} else if t.State != "done" && t.State != "cancelled" {
+			var mine []*TaskWait
+			for i := range t.Waits {
+				if t.Waits[i].OnMemberID != nil && *t.Waits[i].OnMemberID == a.ID {
+					mine = append(mine, &t.Waits[i])
+				}
+			}
+			if len(mine) == 1 {
+				targetWait = mine[0]
+			} else if len(mine) > 1 {
+				var ids []string
+				for _, mw := range mine {
+					ids = append(ids, waitRef(mw.ID))
+				}
+				warnings = append(warnings, fmt.Sprintf("你在本单有 %d 条待回项（%s），请加 --wait <id> 指定答复哪一条", len(mine), strings.Join(ids, "、")))
+			}
+		}
+		if targetWait != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE task_waits SET resolved_at = ?, resolved_by_id = ?, resolution = ? WHERE id = ?`,
+				ts(now()), a.ID, content, targetWait.ID); err != nil {
+				return nil, err
+			}
+			if err := syncLegacyWait(ctx, tx, t.ID); err != nil {
+				return nil, err
+			}
+			note += "｜答复 " + waitRef(targetWait.ID)
+			answeredWait = true
+			if targetWait.AskedByID != a.ID {
+				askedBy, err := memberOf(ctx, tx, targetWait.AskedByID)
+				if err != nil {
+					return nil, err
+				}
+				if !askedBy.Disabled {
+					notices = append(notices, Notice{To: askedBy, Kind: "wait_answered", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: content, Confidential: t.Confidential})
+					notified[askedBy.ID] = true
+				}
+			}
+		}
+		kind := "progress"
 		switch {
 		case t.State == "done":
+		case answeredWait:
+			kind = "contacted"
 		case setOpenNext:
 			// Setting next_check_at on an open task defers escalation without re-chasing.
 		case a.ID != t.AssigneeID:
@@ -994,11 +1135,15 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 				return nil, err
 			}
 			if !m.Disabled {
-				notices = []Notice{{To: m, Kind: "chased", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: content, Confidential: t.Confidential}}
+				notices = append(notices, Notice{To: m, Kind: "chased", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: content, Confidential: t.Confidential})
+				notified[m.ID] = true
 			}
 		case t.State == "waiting":
 			kind = "contacted"
 			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET chase_from = ?, chase_notified_at = NULL WHERE id = ?`, ts(from), t.ID); err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE task_waits SET chase_from = ?, chase_notified_at = NULL WHERE task_id = ? AND resolved_at IS NULL AND blocking = 1`, ts(from), t.ID); err != nil {
 				return nil, err
 			}
 		case t.State == "open":
@@ -1008,8 +1153,33 @@ func (s *Service) Log(ctx context.Context, a Actor, id int64, content, next stri
 				}
 			}
 		}
+		// Resolve @mentions (bypasses chase dedup; enforces confidential participant boundary).
+		mentioned, err := resolveMentionedMembers(ctx, tx, in.Mentions, content)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range mentioned {
+			if t.Confidential {
+				mv, err := viewerFrom(ctx, tx, Actor{Member: m})
+				if err != nil {
+					return nil, err
+				}
+				if !mv.sees(t) {
+					return nil, Forbidden("保密任务不能 @ 非参与人：%s", m.Name)
+				}
+			}
+			if m.ID == a.ID || notified[m.ID] || m.Disabled {
+				continue
+			}
+			notices = append(notices, Notice{To: m, Kind: "mentioned", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: a.Name, Body: content, Confidential: t.Confidential})
+			notified[m.ID] = true
+		}
 		return notices, writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: kind, content: content + note})
 	})
+	if err == nil {
+		task.Warnings = warnings
+	}
+	return task, notices, err
 }
 
 func (s *Service) Cancel(ctx context.Context, a Actor, id int64, reason string) (Task, []Notice, error) {
@@ -1026,6 +1196,9 @@ func (s *Service) Cancel(ctx context.Context, a Actor, id int64, reason string) 
 		}
 		n := ts(now())
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'cancelled', result = ?, cancelled_at = ?, waiting_on_id = NULL, waiting_for = '', chase_from = NULL, next_check_at = NULL, claimed_as = '' WHERE id = ?`, reason, n, t.ID); err != nil {
+			return nil, err
+		}
+		if err := closeOpenWaits(ctx, tx, t.ID, a.ID, "任务已作废"); err != nil {
 			return nil, err
 		}
 		if err := writeRecord(ctx, tx, a, rec{subject: "task", subjectID: t.ID, kind: "cancelled", from: intp(t.Stage), content: reason}); err != nil {
@@ -1060,6 +1233,9 @@ func (s *Service) Reopen(ctx context.Context, a Actor, id int64, reason string) 
 			}
 		case "waiting":
 			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state = 'open', waiting_on_id = NULL, waiting_for = '', chase_from = NULL WHERE id = ?`, t.ID); err != nil {
+				return nil, err
+			}
+			if err := closeOpenWaits(ctx, tx, t.ID, a.ID, reason); err != nil {
 				return nil, err
 			}
 		default:
@@ -1344,7 +1520,7 @@ func (s *Service) taskWhere(ctx context.Context, a Actor, f TaskFilter) (string,
 		conds = append(conds, `t.project_id = ?`)
 		args = append(args, p.ID)
 	}
-	for _, c := range []struct{ name, col string }{{f.Assignee, "cs.assignee_id"}, {f.Requester, "t.requester_id"}, {f.WaitingOn, "t.waiting_on_id"}} {
+	for _, c := range []struct{ name, col string }{{f.Assignee, "cs.assignee_id"}, {f.Requester, "t.requester_id"}} {
 		if c.name == "" {
 			continue
 		}
@@ -1354,6 +1530,14 @@ func (s *Service) taskWhere(ctx context.Context, a Actor, f TaskFilter) (string,
 		}
 		conds = append(conds, c.col+` = ?`)
 		args = append(args, m.ID)
+	}
+	if f.WaitingOn != "" {
+		m, err := memberByName(ctx, s.DB, f.WaitingOn)
+		if err != nil {
+			return "", nil, err
+		}
+		conds = append(conds, `(t.waiting_on_id = ? OR EXISTS (SELECT 1 FROM task_waits tw WHERE tw.task_id = t.id AND tw.resolved_at IS NULL AND tw.on_member_id = ?))`)
+		args = append(args, m.ID, m.ID)
 	}
 	switch f.State {
 	case "", "all":
@@ -1370,17 +1554,19 @@ func (s *Service) taskWhere(ctx context.Context, a Actor, f TaskFilter) (string,
 			conds = append(conds, `(NOT t.confidential OR EXISTS (
 				SELECT 1 FROM members m WHERE (m.id = ? OR m.owner_id = ?) AND
 				(m.id IN (t.requester_id, t.waiting_on_id) OR EXISTS (
-					SELECT 1 FROM stages st WHERE st.task_id = t.id AND st.assignee_id = m.id))))`)
+					SELECT 1 FROM stages st WHERE st.task_id = t.id AND st.assignee_id = m.id) OR EXISTS (
+					SELECT 1 FROM task_waits tw WHERE tw.task_id = t.id AND tw.resolved_at IS NULL AND tw.on_member_id = m.id))))`)
 			args = append(args, a.ID, a.ID)
 		}
 		textMatch := `(instr(lower(t.title), lower(?)) > 0 OR instr(lower(t.description), lower(?)) > 0 OR instr(lower(t.waiting_for), lower(?)) > 0 OR instr(lower(t.result), lower(?)) > 0 OR EXISTS (
 			SELECT 1 FROM criteria c WHERE c.task_id = t.id AND instr(lower(c.text), lower(?)) > 0) OR EXISTS (
+			SELECT 1 FROM task_waits tw WHERE tw.task_id = t.id AND tw.resolved_at IS NULL AND instr(lower(tw.what), lower(?)) > 0) OR EXISTS (
 			SELECT 1 FROM records rec WHERE rec.subject = 'task' AND rec.subject_id = t.id AND rec.kind <> 'created' AND instr(lower(rec.content), lower(?)) > 0))`
-		args = append(args, search, search, search, search, search, search)
+		args = append(args, search, search, search, search, search, search, search)
 		if refID, err := s.ParseRef(search); err == nil {
 			textMatch = `(t.id = ? OR ` + textMatch + `)`
-			// prepend refID right before the 6 text search args
-			args = append(args[:len(args)-6], append([]any{refID}, args[len(args)-6:]...)...)
+			// prepend refID right before the 7 text search args
+			args = append(args[:len(args)-7], append([]any{refID}, args[len(args)-7:]...)...)
 		}
 		conds = append(conds, textMatch)
 	}
@@ -1501,16 +1687,124 @@ ORDER BY t.due_at IS NULL, t.due_at, t.id`, memberID)
 	for _, t := range returned {
 		items = append(items, ReadyItem{Task: t, Reason: "returned", Action: fmt.Sprintf(`被交回到你名下，缺什么见最新记录：换人做 fixer assign %s --to <人>；自己做 fixer pass %s "结论"；不做了 fixer return %s "原因"，直接结束`, t.Ref, t.Ref, t.Ref)})
 	}
-	awaited, err := s.loadTasks(ctx, s.DB, `t.state = 'waiting' AND t.waiting_on_id = ?
-  AND NOT EXISTS (SELECT 1 FROM records r WHERE r.subject = 'task' AND r.subject_id = t.id AND r.actor_id = t.waiting_on_id AND r.at >= `+lastWaitAt+`)
-ORDER BY t.chase_from`, memberID)
+	type awaitedRow struct {
+		waitID  int64
+		taskID  int64
+		askedBy string
+		what    string
+	}
+	var awaitedRows []awaitedRow
+	wRows, err := s.DB.QueryContext(ctx, `SELECT w.id, w.task_id, ab.name, w.what
+FROM task_waits w
+JOIN tasks t ON t.id = w.task_id
+JOIN members ab ON ab.id = w.asked_by_id
+WHERE w.resolved_at IS NULL AND w.on_member_id = ? AND t.state IN ('open', 'waiting')
+ORDER BY w.chase_from, w.id`, memberID)
 	if err != nil {
 		return nil, err
 	}
-	for _, t := range awaited {
-		items = append(items, ReadyItem{Task: t, Reason: "awaited", Action: fmt.Sprintf(`%s 在等你：%s；给了就 fixer log %s "给了什么、在哪"，给不了也 log 写明原因，%s 会收到通知`, t.Assignee, t.WaitingFor, t.Ref, t.Assignee)})
+	for wRows.Next() {
+		var r awaitedRow
+		if err := wRows.Scan(&r.waitID, &r.taskID, &r.askedBy, &r.what); err != nil {
+			wRows.Close()
+			return nil, err
+		}
+		awaitedRows = append(awaitedRows, r)
 	}
-	chase, err := s.loadTasks(ctx, s.DB, `cs.assignee_id = ? AND t.state = 'waiting' AND t.chase_from <= ? ORDER BY t.chase_from`, memberID, ts(now().Add(-ChaseAfter)))
+	wRows.Close()
+	if err := wRows.Err(); err != nil {
+		return nil, err
+	}
+	if len(awaitedRows) > 0 {
+		wIDs := make([]string, len(awaitedRows))
+		for i, ar := range awaitedRows {
+			wIDs[i] = strconv.FormatInt(ar.taskID, 10)
+		}
+		byTask, err := s.loadTasks(ctx, s.DB, `t.id IN (`+strings.Join(wIDs, ",")+`)`)
+		if err != nil {
+			return nil, err
+		}
+		taskMap := make(map[int64]Task, len(byTask))
+		for _, tk := range byTask {
+			taskMap[tk.ID] = tk
+		}
+		for _, ar := range awaitedRows {
+			tk, ok := taskMap[ar.taskID]
+			if !ok {
+				continue
+			}
+			wid := ar.waitID
+			items = append(items, ReadyItem{Task: tk, Reason: "awaited", WaitID: &wid,
+				Action: fmt.Sprintf(`[%s] %s 在等你：%s；答复：fixer log %s "答复" --wait %d`, waitRef(wid), ar.askedBy, ar.what, tk.Ref, wid)})
+		}
+	}
+	type mentionRow struct {
+		taskID int64
+		from   string
+		body   string
+	}
+	var mentionRows []mentionRow
+	mRows, err := s.DB.QueryContext(ctx, `SELECT n.task_id, n.from_name, n.body
+FROM notices n
+JOIN tasks t ON t.id = n.task_id
+WHERE n.member_id = ? AND n.kind = 'mentioned' AND t.state IN ('open', 'waiting')
+  AND n.id IN (SELECT MAX(n2.id) FROM notices n2 WHERE n2.member_id = ? AND n2.kind = 'mentioned' GROUP BY n2.task_id)
+  AND NOT EXISTS (SELECT 1 FROM records r WHERE r.subject = 'task' AND r.subject_id = n.task_id AND r.actor_id = ? AND r.at >= n.at)
+ORDER BY n.id DESC`, memberID, memberID, memberID)
+	if err != nil {
+		return nil, err
+	}
+	for mRows.Next() {
+		var r mentionRow
+		if err := mRows.Scan(&r.taskID, &r.from, &r.body); err != nil {
+			mRows.Close()
+			return nil, err
+		}
+		mentionRows = append(mentionRows, r)
+	}
+	mRows.Close()
+	if err := mRows.Err(); err != nil {
+		return nil, err
+	}
+	if len(mentionRows) > 0 {
+		mIDs := make([]string, len(mentionRows))
+		for i, mr := range mentionRows {
+			mIDs[i] = strconv.FormatInt(mr.taskID, 10)
+		}
+		byTask, err := s.loadTasks(ctx, s.DB, `t.id IN (`+strings.Join(mIDs, ",")+`)`)
+		if err != nil {
+			return nil, err
+		}
+		mActor, merr := memberOf(ctx, s.DB, memberID)
+		if merr != nil {
+			return nil, merr
+		}
+		mv, verr := viewerFrom(ctx, s.DB, Actor{Member: mActor})
+		if verr != nil {
+			return nil, verr
+		}
+		taskMap := make(map[int64]Task, len(byTask))
+		for _, tk := range byTask {
+			taskMap[tk.ID] = tk
+		}
+		for _, mr := range mentionRows {
+			tk, ok := taskMap[mr.taskID]
+			if !ok || !mv.sees(&tk) {
+				continue
+			}
+			snippet := strings.Join(strings.Fields(mr.body), " ")
+			if rs := []rune(snippet); len(rs) > 80 {
+				snippet = string(rs[:80]) + "…"
+			}
+			items = append(items, ReadyItem{Task: tk, Reason: "awaited",
+				Action: fmt.Sprintf(`%s 在原单 @ 了你：%s；回复：fixer log %s "答复"`, mr.from, snippet, tk.Ref)})
+		}
+	}
+	chaseCutoff := ts(now().Add(-ChaseAfter))
+	chase, err := s.loadTasks(ctx, s.DB, `cs.assignee_id = ? AND t.state IN ('open', 'waiting') AND (
+  (t.state = 'waiting' AND t.chase_from <= ?)
+  OR EXISTS (SELECT 1 FROM task_waits tw WHERE tw.task_id = t.id AND tw.resolved_at IS NULL AND tw.chase_from <= ?)
+) ORDER BY t.chase_from, t.id`, memberID, chaseCutoff, chaseCutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -1519,7 +1813,12 @@ ORDER BY t.chase_from`, memberID)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, ReadyItem{Task: t, Reason: "chase", Action: fmt.Sprintf(`回查时间到了（%s）：先用自己的入口查一遍，原会话里对方回没回、系统里有没有结果，查到了 fixer reopen %s 接着做；确实还缺对方的决定或材料，再第 %d 次追，追完 fixer log %s "怎么追的" --next <下次回查时间>`, WaitText(t), t.Ref, n+1, t.Ref)})
+		waitDesc := WaitText(t)
+		if t.State != "waiting" && len(t.Waits) > 0 {
+			w := t.Waits[0]
+			waitDesc = waitRef(w.ID) + " " + formatWaitLabel(w.On, w.What)
+		}
+		items = append(items, ReadyItem{Task: t, Reason: "chase", Action: fmt.Sprintf(`回查时间到了（%s）：先用自己的入口查一遍，原会话里对方回没回、系统里有没有结果，查到了 fixer reopen %s 接着做；确实还缺对方的决定或材料，再第 %d 次追，追完 fixer log %s "怎么追的" --next <下次回查时间>`, waitDesc, t.Ref, n+1, t.Ref)})
 	}
 	esc, err := s.loadTasks(ctx, s.DB, `t.requester_id = ? AND `+escalateCond+` AND (t.next_check_at IS NULL OR t.next_check_at <= ?) ORDER BY t.id`, memberID, ts(now()))
 	if err != nil {
@@ -1562,12 +1861,64 @@ func (s *Service) Sweep(ctx context.Context) ([]Notice, error) {
 			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET chase_notified_at = ? WHERE id = ?`, ts(n), t.ID); err != nil {
 				return err
 			}
+			if _, err := tx.ExecContext(ctx, `UPDATE task_waits SET chase_notified_at = ? WHERE task_id = ? AND resolved_at IS NULL AND blocking = 1 AND chase_from <= ?`, ts(n), t.ID, ts(n.Add(-ChaseAfter))); err != nil {
+				return err
+			}
 			m, err := memberOf(ctx, tx, t.AssigneeID)
 			if err != nil {
 				return err
 			}
 			if !m.Disabled {
 				notices = append(notices, Notice{To: m, Kind: "chase", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.WaitingOn, Body: WaitText(t), Confidential: t.Confidential})
+			}
+		}
+		// Overdue non-blocking parallel waits (blocking=1 already covered above).
+		type nbChaseRow struct {
+			waitID       int64
+			taskID       int64
+			onName       string
+			what         string
+			title        string
+			stageName    string
+			assigneeID   int64
+			confidential bool
+		}
+		var nbRows []nbChaseRow
+		rows, err := tx.QueryContext(ctx, `SELECT w.id, w.task_id, COALESCE(om.name, ''), w.what, t.title, cs.name, cs.assignee_id, t.confidential
+FROM task_waits w
+JOIN tasks t ON t.id = w.task_id
+JOIN stages cs ON cs.task_id = t.id AND cs.idx = t.stage
+LEFT JOIN members om ON om.id = w.on_member_id
+WHERE w.resolved_at IS NULL AND w.blocking = 0 AND t.state IN ('open', 'waiting')
+  AND w.chase_from <= ? AND (w.chase_notified_at IS NULL OR w.chase_notified_at < w.chase_from)
+ORDER BY w.chase_from, w.id`, ts(n.Add(-ChaseAfter)))
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var r nbChaseRow
+			if err := rows.Scan(&r.waitID, &r.taskID, &r.onName, &r.what, &r.title, &r.stageName, &r.assigneeID, &r.confidential); err != nil {
+				rows.Close()
+				return err
+			}
+			nbRows = append(nbRows, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, r := range nbRows {
+			if _, err := tx.ExecContext(ctx, `UPDATE task_waits SET chase_notified_at = ? WHERE id = ?`, ts(n), r.waitID); err != nil {
+				return err
+			}
+			m, err := memberOf(ctx, tx, r.assigneeID)
+			if err != nil {
+				return err
+			}
+			if !m.Disabled {
+				tk := Task{Title: r.title, StageName: r.stageName}
+				notices = append(notices, Notice{To: m, Kind: "chase", TaskID: r.taskID, Ref: s.Ref(r.taskID), Title: tk.Label(), From: r.onName,
+					Body: waitRef(r.waitID) + " " + formatWaitLabel(r.onName, r.what), Confidential: r.confidential})
 			}
 		}
 		esc, err := s.loadTasks(ctx, tx, escalateCond+` AND (t.next_check_at IS NULL OR t.next_check_at <= ?) AND (
@@ -1602,7 +1953,10 @@ func (s *Service) Sweep(ctx context.Context) ([]Notice, error) {
 				notices = append(notices, Notice{To: m, Kind: "escalate_wait", TaskID: t.ID, Ref: t.Ref, Title: t.Label(), From: t.Assignee, Body: WaitText(t), Confidential: t.Confidential})
 			}
 		}
-		return saveNotices(ctx, tx, notices)
+		if err := saveNotices(ctx, tx, notices); err != nil {
+			return err
+		}
+		return nil
 	})
 	return notices, err
 }

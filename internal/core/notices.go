@@ -103,8 +103,21 @@ FROM notices n JOIN tasks t ON t.id = n.task_id WHERE n.member_id = ?`+order, a.
 	}); err != nil {
 		return page, err
 	}
+	waits := map[int64][]TaskWait{}
+	if err := eachRow(ctx, s.DB, `SELECT task_id, on_member_id FROM task_waits WHERE resolved_at IS NULL AND on_member_id IS NOT NULL AND task_id IN (`+strings.Join(ids, ",")+`)`, func(r *sql.Rows) error {
+		var taskID, onID int64
+		if err := r.Scan(&taskID, &onID); err != nil {
+			return err
+		}
+		v := onID
+		waits[taskID] = append(waits[taskID], TaskWait{OnMemberID: &v})
+		return nil
+	}); err != nil {
+		return page, err
+	}
 	for _, c := range conf {
 		c.task.Stages = assignees[c.task.ID]
+		c.task.Waits = waits[c.task.ID]
 		if !v.sees(&c.task) {
 			page.Items[c.idx].Title = HiddenNoticeTitle
 			page.Items[c.idx].Body = ""

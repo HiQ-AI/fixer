@@ -28,6 +28,7 @@ func scanMember(sc interface{ Scan(...any) error }) (Member, error) {
 }
 
 const memberInUse = `(EXISTS (SELECT 1 FROM tasks x WHERE x.requester_id = m.id OR x.waiting_on_id = m.id)
+  OR EXISTS (SELECT 1 FROM task_waits x WHERE x.on_member_id = m.id OR x.asked_by_id = m.id OR x.resolved_by_id = m.id)
   OR EXISTS (SELECT 1 FROM stages x WHERE x.assignee_id = m.id)
   OR EXISTS (SELECT 1 FROM projects x WHERE x.owner_id = m.id)
   OR EXISTS (SELECT 1 FROM members x WHERE x.owner_id = m.id)

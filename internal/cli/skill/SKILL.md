@@ -59,12 +59,16 @@ The task goes back to its requester with unmet criteria listed; a returned child
 ## Waiting and chasing
 
 ```bash
-fixer wait FX-12 "原始数据表" --on 王五                        # waiting on a member: they are notified and see it in fixer ready
-fixer wait FX-12 "客户：盖章合同" --next "2026-12-08 10:00"   # only when the one you wait on is not a member
+fixer wait FX-12 "原始数据表" --on 王五                        # non-blocking wait: task stays open so other work continues
+fixer wait FX-12 "审批 Handler 489" --on 阿拓 --replace 3      # update existing W#3 in place instead of creating a new task
+fixer wait FX-12 "客户：盖章合同" --block --next "2026-12-08 10:00"  # lock the whole task as waiting
+fixer log FX-12 "已给，见附件" --wait 3                        # answer W#3 and wake the asker (auto-closes if you have 1 open wait)
+fixer log FX-12 "@阿拓 确认请求头名"                           # wake a member on this task without creating a child task
 fixer log FX-12 "钉钉上又催了一次" --next "2026-12-09 10:00"    # record a chase; set the next check-back
 fixer reopen FX-12 "数据到了"                                  # end the wait and continue
-fixer log FX-30 "周五 18:00 前要初稿"                           # on someone else's task: they get a chased notice
 ```
+
+Use `wait` / `log @成员` for questions, confirmations, and repeated approval updates on the same task — do not create a child task (`--parent`) just to ping someone or notify them of a resubmitted request. Reserve `--parent` for independent deliverables.
 
 Wait only when you need someone's decision or material they hold. When the check-back time comes, look first through your own channels: whether they already replied in the original conversation, whether the result is already in the system. If it is there, `fixer reopen` and carry on; chase only when the decision or material is still missing.
 

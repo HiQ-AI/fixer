@@ -101,3 +101,75 @@ func TestLogNextCheckAtAPIField(t *testing.T) {
 		t.Fatalf("expected open task with NextCheckAt=%v, got state=%s next=%v", want, got.State, got.NextCheckAt)
 	}
 }
+
+func TestWaitDefaultsNonBlockingAndLogResolvesAndMentions(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	svc := core.New(d, time.UTC, "FX")
+	adminM, err := svc.Setup(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := core.Actor{Member: adminM}
+	aM, _, err := svc.CreateMember(ctx, admin, "agent", "agentA", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bM, _, err := svc.CreateMember(ctx, admin, "agent", "agentB", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.CreateMember(ctx, admin, "agent", "agentC", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateProject(ctx, admin, core.ProjectInput{Name: "日常"}); err != nil {
+		t.Fatal(err)
+	}
+	actorA := core.Actor{Member: aM}
+	actorB := core.Actor{Member: bM}
+	task, _, err := svc.NewTask(ctx, actorA, core.NewTaskInput{
+		Project: "日常",
+		Title:   "并行等待 HTTP 测试",
+		To:      "agentA",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(svc, Config{}, "", nil, "test")
+
+	// Omitting blocking defaults to false (parallel non-blocking wait).
+	wReq := httptest.NewRequest(http.MethodPost, "/api/tasks/"+task.Ref+"/wait", bytes.NewBufferString(`{"on":"agentB","for":"确认请求头"}`))
+	wReq.Header.Set("Content-Type", "application/json")
+	wTask, wNotices, err := s.wait(wReq, actorA, task.ID)
+	if err != nil {
+		t.Fatalf("expected wait ok, got %v", err)
+	}
+	if wTask.State != "open" || len(wTask.Waits) != 1 || wTask.Waits[0].Blocking {
+		t.Fatalf("expected non-blocking wait keeping open state, got state=%s waits=%+v", wTask.State, wTask.Waits)
+	}
+	if len(wNotices) != 1 || wNotices[0].Kind != "awaited" {
+		t.Fatalf("expected awaited notice, got %+v", wNotices)
+	}
+
+	// Answering resolves wait and also supports mentions array.
+	lReq := httptest.NewRequest(http.MethodPost, "/api/tasks/"+task.Ref+"/log", bytes.NewBufferString(`{"content":"已确认","mentions":["agentC"]}`))
+	lReq.Header.Set("Content-Type", "application/json")
+	lTask, lNotices, err := s.log(lReq, actorB, task.ID)
+	if err != nil {
+		t.Fatalf("expected log ok, got %v", err)
+	}
+	if len(lTask.Waits) != 0 {
+		t.Fatalf("expected wait auto-resolved, got %+v", lTask.Waits)
+	}
+	kinds := map[string]bool{}
+	for _, n := range lNotices {
+		kinds[n.Kind] = true
+	}
+	if !kinds["wait_answered"] || !kinds["mentioned"] {
+		t.Fatalf("expected wait_answered and mentioned notices, got %+v", lNotices)
+	}
+}
